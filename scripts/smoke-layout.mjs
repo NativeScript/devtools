@@ -67,7 +67,7 @@ try {
 execFileSync('xcrun', ['simctl', 'launch', udid, bundle], { stdio: 'ignore' });
 await sleep(4000);
 
-const app = await electron.launch({ args: ['.'], env: { ...process.env, NS_DEVTOOLS_PORT: port } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'user-data') } });
 try {
   const launcher = await app.firstWindow();
   const row = launcher.locator(`li[data-target-id="ios-simulator:${udid}:${bundle}"]`);

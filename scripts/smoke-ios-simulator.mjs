@@ -72,7 +72,7 @@ await sleep(2500);
 const cdpLog = [];
 const app = await electron.launch({
   args: ['.'],
-  env: { ...process.env, NS_DEVTOOLS_LOG_CDP: '1', NS_DEVTOOLS_PORT: port },
+  env: { ...process.env, NS_DEVTOOLS_LOG_CDP: '1', NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'user-data') },
 });
 app.process().stdout.on('data', (chunk) => {
   const lines = chunk.toString().split('\n').filter(Boolean);

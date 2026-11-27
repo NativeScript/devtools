@@ -3,6 +3,8 @@ import path from 'node:path';
 import type { Target } from '../../shared/types.ts';
 import type { Channel } from '../proxy/channel.ts';
 import { connectIosSocketChannel } from '../proxy/ios-socket.ts';
+import { startSimulatorScreencast } from '../screencast/sim-capture.ts';
+import type { ScreencastOptions, ScreencastStream } from '../screencast/source.ts';
 import { delay, run } from '../exec.ts';
 import type { TargetProvider } from './provider.ts';
 
@@ -25,6 +27,16 @@ interface RunningApp {
 export class IosSimulatorProvider implements TargetProvider {
   readonly platform = 'ios-simulator' as const;
   private bundleNames = new Map<string, string>();
+  private readonly simCaptureBinary: string | null;
+
+  /** `simCaptureBinary`: the native/sim-capture helper, for host-side screencasts. */
+  constructor(options: { simCaptureBinary?: string | null } = {}) {
+    this.simCaptureBinary = options.simCaptureBinary ?? null;
+  }
+
+  startScreencast(target: Target, options: ScreencastOptions): ScreencastStream | null {
+    return this.simCaptureBinary ? startSimulatorScreencast(this.simCaptureBinary, target.deviceId, options) : null;
+  }
 
   async list(): Promise<Target[]> {
     if (process.platform !== 'darwin') return [];

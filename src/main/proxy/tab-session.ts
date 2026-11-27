@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { delay } from '../exec.ts';
 import type { TargetRegistry } from '../targets/registry.ts';
+import { ScreencastRelay } from '../screencast/relay.ts';
+import type { ScreencastOptions } from '../screencast/source.ts';
 import type { Channel } from './channel.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
@@ -43,6 +45,9 @@ export class TabSession {
   private nextProxyRequestId = PROXY_REQUEST_ID_BASE;
   private proxyRequests = new Map<number, (response: CdpMessage) => void>();
   private profilingStarted: Promise<unknown> | null = null;
+  private screencast: ScreencastRelay | null = null;
+  /** Set once the target turned out to have no host capture; the app then gets the commands. */
+  private screencastOnApp = false;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -52,6 +57,7 @@ export class TabSession {
     frontend.on('message', (data) => this.onFrontendMessage(data.toString()));
     frontend.on('close', () => {
       this.closed = true;
+      this.stopHostScreencast();
       this.channel?.close();
     });
     // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
@@ -74,9 +80,70 @@ export class TabSession {
       this.reply(message, { error: { code: -32001, message: `Session with given id not found: ${message.sessionId}` } });
       return;
     }
+    if (this.handleScreencastCommand(message)) return;
+    this.forwardToApp(message);
+  }
+
+  private forwardToApp(message: CdpMessage): void {
+    if (!this.channel || message.sessionId !== this.sessionId) {
+      this.reply(message, { error: { code: -32001, message: `Session with given id not found: ${message.sessionId}` } });
+      return;
+    }
     const { sessionId: _sessionId, ...forApp } = message;
     if (forApp.id !== undefined) this.pending.add(forApp.id);
     this.channel.send(JSON.stringify(forApp));
+  }
+
+  /**
+   * Screencasts come from a host-side capture when the target has one (e.g. a simulator's
+   * framebuffer), which costs the app nothing; otherwise the commands go to the app.
+   */
+  private handleScreencastCommand(message: CdpMessage): boolean {
+    if (this.screencastOnApp) return false;
+    switch (message.method) {
+      case 'Page.startScreencast':
+        void this.startHostScreencast(message);
+        return true;
+      case 'Page.screencastFrameAck':
+        if (!this.screencast) return false;
+        this.screencast.ack((message.params as { sessionId: number }).sessionId);
+        this.reply(message, { result: {} });
+        return true;
+      case 'Page.stopScreencast':
+        if (!this.screencast) return false;
+        this.stopHostScreencast();
+        this.reply(message, { result: {} });
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private async startHostScreencast(message: CdpMessage): Promise<void> {
+    this.stopHostScreencast();
+    const stream = await this.registry
+      .startScreencast(this.targetId, (message.params ?? {}) as ScreencastOptions)
+      .catch(() => null);
+    if (!stream) {
+      this.screencastOnApp = true;
+      this.forwardToApp(message);
+      return;
+    }
+    const sessionId = this.sessionId;
+    if (this.closed || !sessionId || message.sessionId !== sessionId) {
+      stream.stop();
+      return;
+    }
+    stream.onEnd((reason) => {
+      if (reason !== 'stopped') console.log(`[proxy] ${this.targetId}: screencast ended: ${reason}`);
+    });
+    this.screencast = new ScreencastRelay(stream, (params) => this.send({ method: 'Page.screencastFrame', params, sessionId }));
+    this.reply(message, { result: {} });
+  }
+
+  private stopHostScreencast(): void {
+    this.screencast?.stop();
+    this.screencast = null;
   }
 
   private handleTabCommand(message: CdpMessage): void {
@@ -187,6 +254,7 @@ export class TabSession {
       this.send({ id, sessionId, error: { code: -32000, message: `Target closed: ${reason}` } });
     }
     this.pending.clear();
+    this.stopHostScreencast();
     for (const resolve of this.proxyRequests.values()) resolve({ error: { code: -32000, message: `Target closed: ${reason}` } });
     this.proxyRequests.clear();
     this.channel = null;

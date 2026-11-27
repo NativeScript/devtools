@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { ChannelBase, type Channel } from '../src/main/proxy/channel.ts';
 import { TabSession } from '../src/main/proxy/tab-session.ts';
+import type { ScreencastFrame } from '../src/main/screencast/frames.ts';
+import type { ScreencastStream } from '../src/main/screencast/source.ts';
 import type { TargetRegistry } from '../src/main/targets/registry.ts';
 
 class FakeApp extends ChannelBase implements Channel {
@@ -27,10 +29,13 @@ class FakeApp extends ChannelBase implements Channel {
   }
 }
 
-async function setup() {
+async function setup(options: { screencast?: (stopped: () => void) => ScreencastStream | null } = {}) {
   const apps: FakeApp[] = [];
   let running = true;
   const registry = {
+    async startScreencast() {
+      return options.screencast?.(() => {}) ?? null;
+    },
     async connect() {
       if (!running) throw new Error('not running');
       const app = new FakeApp();
@@ -142,6 +147,51 @@ test('records Performance traces as V8 CPU profiles without leaking proxy replie
       ['Profiler.enable', 'Profiler.setSamplingInterval', 'Profiler.start', 'Profiler.stop'],
     );
     assert.ok(apps[0].sent.every((m) => m.id >= 1_000_000_000));
+  } finally {
+    close();
+  }
+});
+
+test('serves screencasts from a host capture without involving the app', async () => {
+  let pushFrame: (frame: ScreencastFrame) => void = () => {};
+  let stopped = false;
+  const { apps, next, send, close } = await setup({
+    screencast: () => ({
+      onFrame: (listener) => (pushFrame = listener),
+      onEnd: () => {},
+      stop: () => (stopped = true),
+    }),
+  });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'Page.startScreencast', params: { format: 'jpeg', quality: 80 }, sessionId });
+    assert.deepEqual((await next((m) => m.id === 2)).result, {});
+    pushFrame({ width: 4, height: 8, pointWidth: 2, pointHeight: 4, scale: 2, timestamp: 1, jpeg: Buffer.from([1]) });
+    const frame = await next((m) => m.method === 'Page.screencastFrame');
+    assert.equal(frame.sessionId, sessionId);
+    assert.equal(frame.params.metadata.deviceHeight, 4);
+
+    send({ id: 3, method: 'Page.screencastFrameAck', params: { sessionId: frame.params.sessionId }, sessionId });
+    await next((m) => m.id === 3);
+    send({ id: 4, method: 'Page.stopScreencast', sessionId });
+    await next((m) => m.id === 4);
+    assert.ok(stopped);
+    assert.deepEqual(apps[0].sent, []);
+  } finally {
+    close();
+  }
+});
+
+test('leaves screencasts to the app when the target has no host capture', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+    send({ id: 2, method: 'Page.startScreencast', params: {}, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(apps[0].sent.map((m) => m.method), ['Page.startScreencast']);
   } finally {
     close();
   }

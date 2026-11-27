@@ -12,7 +12,8 @@
     "test": "node --test 'test/**/*.test.ts'",
     "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs",
     "smoke:angular": "npm run build && node scripts/smoke-angular.mjs",
-    "link-builds": "node scripts/link-builds.mjs"
+    "link-builds": "node scripts/link-builds.mjs",
+    "build:native": "swift build -c release --package-path native/sim-capture"
   },
   "repository": {
     "type": "git",
