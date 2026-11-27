@@ -63,6 +63,11 @@ would remove it:
     (`kCMIOHardwarePropertyAllowScreenCaptureDevices`, then the device as an `AVCaptureDevice`).
     This needs physical-iPhone support in the shell first (a usbmux tunnel to the inspector), and
     probably a one-time Camera permission.
+- **sim-capture limits:**
+  - Rotation: the framebuffer stays portrait, so landscape apps stream sideways. Fix with an
+    orientation field or upright frames, via CoreDevice display state.
+  - It's verified only on Xcode 26.3, being private CoreSimulator API.
+  - It searches only the default device set.
 - **Smoother screencast:** decode H.264 into a `<video>` in the fork instead of painting JPEG frames
   on a canvas.
 

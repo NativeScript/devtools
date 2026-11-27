@@ -20,6 +20,12 @@ process.on('uncaughtException', (error) => {
   console.error('[main] uncaught exception:', error);
 });
 
+// The single-instance lock and all window storage live in userData, so a separate one lets a second
+// shell (e.g. a test run) start next to one in use.
+if (process.env.NS_DEVTOOLS_USER_DATA_DIR) {
+  app.setPath('userData', path.resolve(process.env.NS_DEVTOOLS_USER_DATA_DIR));
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

@@ -167,10 +167,20 @@ The DevTools window shows the app live next to the panels (Chrome's screencast).
 - Hovering a node in Elements highlights the view both in the screencast and on the device.
 - In inspect mode, clicking in the screencast or tapping the device selects the view under it.
 
-This needs `@nativescript/core` with the debugger's layout support: `Overlay` and `Page` screencast
-domains, plus `DOM.getBoxModel`/`getNodeForLocation`. It's on the local branch
-`feat/debugger-layout-inspection` in the NativeScript repo and not released yet. Older cores show
-an empty screencast pane.
+**Screencast.** The app renders nothing for the screencast. The proxy answers `Page.startScreencast`
+itself from a host-side capture:
+- On iOS simulators, `native/sim-capture` (built with `npm run build:native`) reads the simulator's
+  framebuffer through CoreSimulator.
+- It sends frames only when the screen changes, needs no Screen Recording permission, and works
+  without the Simulator window open.
+- With the UI changing every 50 ms it streams about 20 fps, at about 2% CPU for the app and about 2%
+  for the helper.
+- The frames are the real device screen, so they include the device-drawn highlight. DevTools only
+  adds the element title on top.
+
+**Highlight and inspect** need `@nativescript/core` with the debugger's layout support: an
+`Overlay` domain, plus `DOM.getBoxModel`/`getNodeForLocation`. It's on the local branch
+`feat/debugger-layout-inspection` in the NativeScript repo and not released yet.
 
 `node scripts/smoke-layout.mjs --udid <sim> --bundle <app id> --node-id <view id>` checks it. It
 writes `READY-FOR-TAP` and waits for a tap on the device for the tap-to-inspect step; pass

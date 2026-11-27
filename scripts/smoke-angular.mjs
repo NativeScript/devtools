@@ -88,7 +88,7 @@ async function waitForText(devtools, text, timeout) {
 relaunch(ngBundle);
 await sleep(4000);
 
-const app = await electron.launch({ args: ['.'], env: { ...process.env, NS_DEVTOOLS_PORT: port } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'user-data') } });
 app.process().stdout.on('data', (chunk) => {
   for (const line of chunk.toString().split('\n')) if (line.startsWith('[proxy]')) console.log(line);
 });
