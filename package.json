@@ -10,7 +10,9 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/**/*.test.ts'",
-    "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs"
+    "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs",
+    "smoke:angular": "npm run build && node scripts/smoke-angular.mjs",
+    "link-builds": "node scripts/link-builds.mjs"
   },
   "repository": {
     "type": "git",

@@ -4,6 +4,10 @@ A standalone Chrome DevTools shell for NativeScript apps. It lists the debuggabl
 booted iOS simulators and adb-connected Android devices, and opens a DevTools window connected to
 the one you pick. You can also paste a connection URL.
 
+The DevTools window runs a NativeScript build of the DevTools frontend: Elements, Console, Sources,
+Angular, Network, Performance and Memory, without the browser-only panels. The Angular tab hosts
+the official Angular DevTools.
+
 ## Running
 
 ```sh
@@ -26,6 +30,42 @@ to `smoke-output/`. In order, it:
 - evaluates in the Console and checks `console.log` and pause/resume;
 - kills and relaunches the app, then reconnects;
 - connects manually to the raw iOS socket and to a Node inspector over WebSocket.
+
+`npm run smoke:angular -- --udid <sim> --ng-bundle <Angular app id> --plain-bundle <non-Angular app id>`
+is the Angular DevTools acceptance test. It checks that the Angular tab shows the component tree
+and properties, recovers after an app restart, and reports "not detected" for a non-Angular app.
+
+### Frontend builds
+
+Two builds live outside this repo for now. The shell looks for each in an env var, then in
+`vendor/`:
+
+| Env var | Vendored at | What |
+|---|---|---|
+| `NS_DEVTOOLS_FRONTEND_PATH` | `vendor/devtools-frontend` | `out/Default/gen/front_end` of the devtools-frontend fork (branch `ns/main`, based on upstream `chromium/8078` to match Electron's Chromium 156) |
+| `NS_DEVTOOLS_ANGULAR_UI_PATH` | `vendor/angular-devtools` | Angular DevTools UI from the angular/angular fork (branch `ns-devtools`, `devtools/projects/shell-nativescript`) |
+
+`npm run link-builds` symlinks both into `vendor/` (gitignored) from the default sibling checkouts,
+or from `--frontend <dir>` / `--angular-ui <dir>`. Without the frontend build, windows fall back to
+Electron's bundled DevTools, which has no Angular tab and still shows the browser panels.
+
+Rebuilding the DevTools frontend (needs depot_tools on `PATH`):
+
+```sh
+cd ../ns-devtools-frontend/devtools-frontend   # gclient checkout, branch ns/main
+gn gen out/Default && autoninja -C out/Default  # output: out/Default/gen/front_end
+```
+
+Rebuilding Angular DevTools for NativeScript (in the angular/angular worktree, branch `ns-devtools`):
+
+```sh
+BAZELISK=../angular-angular/node_modules/.bin/bazelisk
+$BAZELISK build //devtools/projects/shell-nativescript/src/ui:angular-devtools-ui
+$BAZELISK build --//devtools:debug=true //devtools/projects/shell-nativescript/src/backend:backend_bundle
+```
+
+Copy the UI output into `dist-ns/angular-devtools-ui/` (what `link-builds` points at). The backend
+bundle is the file the app imports; the current build is at `dist-ns/ns-angular-devtools-backend.js`.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
 proxy port (default 9339; a random port if that one is busy).
@@ -93,6 +133,34 @@ These input forms are accepted:
 - `host:port`, which resolves through the host's `/json/list` when it has one;
 - raw NativeScript iOS sockets (`host:port` with the *NativeScript iOS socket* type).
 
+### Performance panel
+
+The Performance panel records through `Tracing` on the tab target, and V8 has no tracing agent.
+The proxy answers `Tracing.start`/`end` itself by recording a V8 CPU profile on the app. The fork
+loads a recording that is only a CPU profile the way it loads an imported `.cpuprofile`, so the
+result is a JavaScript flame chart.
+
+### Angular DevTools
+
+- **In the app:** a dev-only import runs the Angular DevTools backend, built for NativeScript.
+  - It walks the NativeScript view tree through Angular's `ng` debug API.
+  - It sends messages through a CDP binding (`__nsNgDevtoolsSend`) and receives them on
+    `globalThis.__nsNgDevtoolsReceive`.
+  - Its only outside dependency is `globalThis.__nsDevtoolsGetRootView`.
+- **In DevTools:** the frontend's Angular panel loads the UI from `/angular-devtools/` in an iframe
+  and relays between the iframe and the app.
+  - Each time an app process attaches, it adds the binding and waits for the backend.
+  - Only then does it (re)load the UI, so an app restart gets a fresh UI.
+
+App side, in `main.ts` before bootstrapping:
+
+```ts
+import { Application } from '@nativescript/core';
+(globalThis as any).__nsDevtoolsGetRootView = () => Application.getRootView();
+// ns-angular-devtools-backend.js is the shell-nativescript backend_bundle, copied into the app.
+if (__DEV__) require('./ns-angular-devtools-backend.js');
+```
+
 ## Known gaps
 
 - **Source maps on iOS need `@nativescript/ios` ≥ 9.1.0.** From 9.1.0 the runtime rewrites each
@@ -102,10 +170,17 @@ These input forms are accepted:
 - **Early startup.** After a restart the proxy attaches once the new process is up. Code that runs
   before that (e.g. top-level code in `app.ts`) can't hit breakpoints yet. The runtime's
   `WaitForDebugger` notification is the hook for this.
-- **Resume after a console `debugger`.** A `debugger` statement typed in the Console (i.e. inside
-  `Runtime.evaluate`) pauses the iOS runtime, which then never processes `Debugger.resume`.
-  Breakpoints and `debugger` in app code resume normally. This looks like a runtime issue; it
-  reproduces on `@nativescript/ios` 9.1.2-next.2026-11-26.
+- **Console `debugger` crashes the iOS app.** A pause inside a `Runtime.evaluate` dispatch crashes
+  the app on `@nativescript/ios` up to 9.1.2-next.2026-11-26. It is fixed in NativeScript/ios#612,
+  which is not merged yet.
+- **Backgrounded iOS apps are suspended,** so their inspector goes silent until the app is in the
+  foreground again. Two apps on one simulator take turns.
+- **Angular DevTools on NativeScript:**
+  - Highlighting, inspect mode and view-source are not wired up.
+  - The DI tab has no environment-injector providers, because Angular only installs its injector
+    profiler when `window` exists at bootstrap.
+  - Element-injector providers can fail after a GC; the backend keeps only weak references to
+    them.
 - **Unverified paths:**
   - discovery from Chrome's `chrome://inspect`;
   - Android connect.
