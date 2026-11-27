@@ -44,6 +44,19 @@ would remove it:
 - **Bundled `@angular/core` copy.** The backend bundle has its own copy (459 KB minified), loaded
   before the app's. Check that an externalized build against the app's Angular works.
 
+## Layout inspection
+
+- **Open the `@nativescript/core` PR** for `feat/debugger-layout-inspection` (local, 5 commits),
+  after review.
+- **Android** is implemented to the same contract but has never been run.
+- **Input forwarding:** clicks, scrolls and keys from the screencast (`Input.*`) to the app.
+- **Coverage:** other windows (likely the keyboard) aren't captured or hit-tested, and content in
+  modals doesn't resolve to a node.
+- **No disconnect signal reaches JS.** A DevTools disconnect during inspect mode leaves device
+  touches swallowed until the next `Overlay.enable` or pick, and an idle cast keeps polling until a
+  frame goes unacked.
+- **Cost:** casting a changing UI costs about 30–40% app CPU at about 6 fps on an iOS simulator.
+
 ## Runtime
 
 - **Get NativeScript/ios#612 merged.** It fixes the crash on a `debugger` hit inside

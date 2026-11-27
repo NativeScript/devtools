@@ -161,6 +161,21 @@ import { Application } from '@nativescript/core';
 if (__DEV__) require('./ns-angular-devtools-backend.js');
 ```
 
+### Layout inspection
+
+The DevTools window shows the app live next to the panels (Chrome's screencast).
+- Hovering a node in Elements highlights the view both in the screencast and on the device.
+- In inspect mode, clicking in the screencast or tapping the device selects the view under it.
+
+This needs `@nativescript/core` with the debugger's layout support: `Overlay` and `Page` screencast
+domains, plus `DOM.getBoxModel`/`getNodeForLocation`. It's on the local branch
+`feat/debugger-layout-inspection` in the NativeScript repo and not released yet. Older cores show
+an empty screencast pane.
+
+`node scripts/smoke-layout.mjs --udid <sim> --bundle <app id> --node-id <view id>` checks it. It
+writes `READY-FOR-TAP` and waits for a tap on the device for the tap-to-inspect step; pass
+`--skip-device-tap` to skip that step.
+
 ## Known gaps
 
 - **Source maps on iOS need `@nativescript/ios` ≥ 9.1.0.** From 9.1.0 the runtime rewrites each
