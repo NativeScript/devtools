@@ -9,6 +9,7 @@ import { AndroidProvider } from './targets/android.ts';
 import { IosSimulatorProvider } from './targets/ios-simulator.ts';
 import { ManualProvider, resolveManualEndpoint } from './targets/manual.ts';
 import { TargetRegistry } from './targets/registry.ts';
+import { simCaptureBinary } from './screencast/sim-capture.ts';
 
 const POLL_INTERVAL_MS = 2000;
 const DEFAULT_PROXY_PORT = 9339;
@@ -27,7 +28,11 @@ if (!app.requestSingleInstanceLock()) {
 
 async function main(): Promise<void> {
   const manual = new ManualProvider();
-  const registry = new TargetRegistry([new IosSimulatorProvider(), new AndroidProvider(), manual]);
+  const registry = new TargetRegistry([
+    new IosSimulatorProvider({ simCaptureBinary: simCaptureBinary(app.getAppPath()) }),
+    new AndroidProvider(),
+    manual,
+  ]);
   let launcher: BrowserWindow | null = null;
   let proxy: ProxyServer | null = null;
   let devtools: DevtoolsWindows | null = null;

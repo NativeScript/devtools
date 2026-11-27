@@ -1,5 +1,6 @@
 import type { Target } from '../../shared/types.ts';
 import type { Channel } from '../proxy/channel.ts';
+import type { ScreencastOptions, ScreencastStream } from '../screencast/source.ts';
 import type { TargetProvider } from './provider.ts';
 
 export class TargetRegistry {
@@ -42,6 +43,13 @@ export class TargetRegistry {
     const provider = this.providers.find((candidate) => candidate.platform === target.platform);
     if (!provider) throw new Error(`No provider for ${target.platform}`);
     return { target, channel: await provider.connect(target) };
+  }
+
+  async startScreencast(id: string, options: ScreencastOptions): Promise<ScreencastStream | null> {
+    const target = await this.get(id);
+    if (!target) return null;
+    const provider = this.providers.find((candidate) => candidate.platform === target.platform);
+    return provider?.startScreencast?.(target, options) ?? null;
   }
 
   async dispose(): Promise<void> {
