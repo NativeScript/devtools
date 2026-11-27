@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import WebSocket, { WebSocketServer } from 'ws';
+import { ChannelBase, type Channel } from '../src/main/proxy/channel.ts';
+import { TabSession } from '../src/main/proxy/tab-session.ts';
+import type { TargetRegistry } from '../src/main/targets/registry.ts';
+
+class FakeApp extends ChannelBase implements Channel {
+  sent: Record<string, unknown>[] = [];
+  send(message: string): void {
+    this.sent.push(JSON.parse(message));
+  }
+  close(): void {
+    this.emitClose('closed by proxy');
+  }
+  reply(message: unknown): void {
+    this.emitMessage(JSON.stringify(message));
+  }
+  exit(): void {
+    this.emitClose('app exited');
+  }
+}
+
+async function setup() {
+  const apps: FakeApp[] = [];
+  let running = true;
+  const registry = {
+    async connect() {
+      if (!running) throw new Error('not running');
+      const app = new FakeApp();
+      apps.push(app);
+      return { target: { appName: 'Test App' }, channel: app };
+    },
+  } as unknown as TargetRegistry;
+
+  const server = new WebSocketServer({ port: 0 });
+  server.on('connection', (socket) => new TabSession(socket, 'ios-simulator:sim:app', registry));
+  await new Promise((resolve) => server.once('listening', resolve));
+  const frontend = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  const received: Record<string, any>[] = [];
+  const waiters: { predicate: (m: Record<string, any>) => boolean; resolve: (m: Record<string, any>) => void }[] = [];
+  frontend.on('message', (data) => {
+    const message = JSON.parse(data.toString());
+    received.push(message);
+    for (const waiter of waiters.splice(0)) {
+      if (waiter.predicate(message)) waiter.resolve(message);
+      else waiters.push(waiter);
+    }
+  });
+  await new Promise((resolve) => frontend.once('open', resolve));
+
+  const next = (predicate: (m: Record<string, any>) => boolean) =>
+    new Promise<Record<string, any>>((resolve) => {
+      const existing = received.find(predicate);
+      if (existing) resolve(existing);
+      else waiters.push({ predicate, resolve });
+    });
+  const send = (message: unknown) => frontend.send(JSON.stringify(message));
+  const close = () => {
+    frontend.close();
+    server.close();
+  };
+  return { apps, next, send, close, setRunning: (value: boolean) => (running = value) };
+}
+
+test('attaches the app as a page target and routes its session', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    assert.deepEqual((await next((m) => m.id === 1)).result, {});
+    const attached = await next((m) => m.method === 'Target.attachedToTarget');
+    assert.equal(attached.params.targetInfo.type, 'page');
+    const { sessionId } = attached.params;
+
+    send({ id: 2, method: 'Runtime.evaluate', params: { expression: '1' }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(apps[0].sent, [{ id: 2, method: 'Runtime.evaluate', params: { expression: '1' } }]);
+
+    apps[0].reply({ id: 2, result: { result: { type: 'number', value: 1 } } });
+    assert.equal((await next((m) => m.id === 2)).sessionId, sessionId);
+
+    send({ id: 3, method: 'Browser.getVersion' });
+    assert.equal((await next((m) => m.id === 3)).error.code, -32601);
+  } finally {
+    close();
+  }
+});
+
+test('detaches on app exit, fails in-flight requests, and re-attaches when the app is back', async () => {
+  const { apps, next, send, close, setRunning } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const first = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'Debugger.enable', sessionId: first.sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRunning(false);
+    apps[0].exit();
+
+    assert.match((await next((m) => m.id === 2)).error.message, /Target closed/);
+    const detached = await next((m) => m.method === 'Target.detachedFromTarget');
+    assert.equal(detached.params.sessionId, first.sessionId);
+
+    send({ id: 3, method: 'Runtime.evaluate', sessionId: first.sessionId });
+    assert.equal((await next((m) => m.id === 3)).error.code, -32001);
+
+    setRunning(true);
+    const second = (
+      await next((m) => m.method === 'Target.attachedToTarget' && m.params.sessionId !== first.sessionId)
+    ).params;
+    assert.notEqual(second.targetInfo.targetId, first.targetInfo.targetId);
+    assert.equal(apps.length, 2);
+  } finally {
+    close();
+  }
+});
