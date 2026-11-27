@@ -45,8 +45,27 @@ Two builds live outside this repo for now. The shell looks for each in an env va
 | `NS_DEVTOOLS_FRONTEND_PATH` | `vendor/devtools-frontend` | `out/Default/gen/front_end` of the devtools-frontend fork (branch `ns/main`, based on upstream `chromium/8078` to match Electron's Chromium 156) |
 | `NS_DEVTOOLS_ANGULAR_UI_PATH` | `vendor/angular-devtools` | Angular DevTools UI from the angular/angular fork (branch `ns-devtools`, `devtools/projects/shell-nativescript`) |
 
-Without the frontend build, windows fall back to Electron's bundled DevTools, which has no Angular
-tab and still shows the browser panels.
+`npm run link-builds` symlinks both into `vendor/` (gitignored) from the default sibling checkouts,
+or from `--frontend <dir>` / `--angular-ui <dir>`. Without the frontend build, windows fall back to
+Electron's bundled DevTools, which has no Angular tab and still shows the browser panels.
+
+Rebuilding the DevTools frontend (needs depot_tools on `PATH`):
+
+```sh
+cd ../ns-devtools-frontend/devtools-frontend   # gclient checkout, branch ns/main
+gn gen out/Default && autoninja -C out/Default  # output: out/Default/gen/front_end
+```
+
+Rebuilding Angular DevTools for NativeScript (in the angular/angular worktree, branch `ns-devtools`):
+
+```sh
+BAZELISK=../angular-angular/node_modules/.bin/bazelisk
+$BAZELISK build //devtools/projects/shell-nativescript/src/ui:angular-devtools-ui
+$BAZELISK build --//devtools:debug=true //devtools/projects/shell-nativescript/src/backend:backend_bundle
+```
+
+Copy the UI output into `dist-ns/angular-devtools-ui/` (what `link-builds` points at). The backend
+bundle is the file the app imports; the current build is at `dist-ns/ns-angular-devtools-backend.js`.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
 proxy port (default 9339; a random port if that one is busy).
@@ -138,7 +157,8 @@ App side, in `main.ts` before bootstrapping:
 ```ts
 import { Application } from '@nativescript/core';
 (globalThis as any).__nsDevtoolsGetRootView = () => Application.getRootView();
-if (__DEV__) require('./ng-devtools-backend.js'); // the shell-nativescript backend_bundle
+// ns-angular-devtools-backend.js is the shell-nativescript backend_bundle, copied into the app.
+if (__DEV__) require('./ns-angular-devtools-backend.js');
 ```
 
 ## Known gaps

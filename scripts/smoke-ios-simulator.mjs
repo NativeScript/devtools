@@ -118,8 +118,8 @@ try {
       .some((message) => message.messageText.includes('ns-smoke-log'));
 
     const debuggerModel = target.model(SDK.DebuggerModel.DebuggerModel);
-    // Pause from app code: a `debugger` evaluated directly inside Runtime.evaluate never
-    // resumes on the iOS runtime.
+    // Pause from app code: a `debugger` evaluated directly inside Runtime.evaluate crashes
+    // @nativescript/ios releases without NativeScript/ios#612.
     await target.runtimeAgent().invoke_evaluate({
       expression: 'setTimeout(() => { debugger; globalThis.__nsSmokeResumed = true; }, 100)',
     });

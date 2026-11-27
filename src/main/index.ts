@@ -14,6 +14,11 @@ const POLL_INTERVAL_MS = 2000;
 const DEFAULT_PROXY_PORT = 9339;
 const QUIT_CLEANUP_TIMEOUT_MS = 2000;
 
+// Electron's default handler shows a modal error box, which also blocks quitting; log instead.
+process.on('uncaughtException', (error) => {
+  console.error('[main] uncaught exception:', error);
+});
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

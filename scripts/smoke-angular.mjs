@@ -98,6 +98,9 @@ try {
 
   // 1. Angular app: component tree and properties.
   const devtools = await openAngularPanel(app, launcher, ngBundle);
+  // The UI reopens on the last sub-tab it showed (kept in localStorage).
+  check(await waitForText(devtools, 'Components', 30000), 'Angular DevTools UI loaded');
+  await (await uiFrame(devtools)).locator('text=Components').first().click();
   check(await waitForText(devtools, 'PersonComponent', 30000), 'Angular panel shows PersonComponent in the component tree');
   check(await waitForText(devtools, 'ListViewComponent', 5000), 'tree includes ListViewComponent');
   await devtools.screenshot({ path: path.join(out, '1-tree.png') });
@@ -106,6 +109,49 @@ try {
   await frame.locator('text=PersonComponent').first().click();
   check(await waitForText(devtools, 'personService', 10000), 'selecting PersonComponent shows its properties');
   await devtools.screenshot({ path: path.join(out, '2-properties.png') });
+
+  await frame.locator('text=Router Tree').first().click();
+  await sleep(2000);
+  await devtools.screenshot({ path: path.join(out, '2b-router.png') });
+  const routerFrame = await uiFrame(devtools);
+  const routes = await routerFrame.evaluate(() =>
+    ['/items', '/item/:id'].filter((route) => document.body.textContent?.includes(route)),
+  );
+  check(routes.includes('/items') && routes.includes('/item/:id'), `Router Tree shows the app routes (${routes.join(', ')})`);
+
+  await frame.locator('text=Injector Tree').first().click();
+  await sleep(2000);
+  await devtools.screenshot({ path: path.join(out, '2c-injectors.png') });
+  check(await waitForText(devtools, 'Environment Hierarchy', 10000), 'Injector Tree renders');
+
+  await frame.locator('text=Profiler').first().click();
+  await frame.getByLabel('Start recording').click();
+  await sleep(500);
+  const changeDetected = await devtools.evaluate(async () => {
+    const SDK = await import('./core/sdk/sdk.js');
+    const target = SDK.TargetManager.TargetManager.instance().primaryPageTarget();
+    const response = await target.runtimeAgent().invoke_evaluate({
+      expression: `(() => {
+        let component;
+        const walk = (view) => {
+          if (component || !view) return;
+          try { component = ng.getComponent(view); } catch {}
+          view.eachChildView?.((child) => { walk(child); return !component; });
+        };
+        walk(globalThis.__nsDevtoolsGetRootView());
+        if (component) ng.applyChanges(component);
+        return Boolean(component);
+      })()`,
+      returnByValue: true,
+    });
+    return response.result?.value;
+  });
+  check(changeDetected === true, 'triggered change detection in the app while profiling');
+  await sleep(1000);
+  await frame.getByLabel('Stop recording').click();
+  check(await waitForText(devtools, 'Clear recording', 10000) || (await frame.getByLabel('Clear recording').isVisible()), 'Profiler produced a recording');
+  await devtools.screenshot({ path: path.join(out, '2d-profiler.png') });
+  await frame.locator('text=Components').first().click();
 
   // 2. App restart: the panel reloads the UI for the new process by itself.
   const frameBefore = (await uiFrame(devtools)).url();

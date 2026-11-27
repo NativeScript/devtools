@@ -99,6 +99,8 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
     }
   });
 
+  server.on('clientError', (_error, socket) => socket.destroy());
+
   server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
     const prefix = [INSPECTOR_PATH, TAB_PATH].find((candidate) => pathname.startsWith(candidate));
@@ -132,6 +134,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       frontendClosed = true;
       channel?.close();
     });
+    frontend.on('error', (error) => console.log(`[proxy] ${targetId}: DevTools socket error: ${error.message}`));
 
     registry.connect(targetId).then(
       (connection) => {

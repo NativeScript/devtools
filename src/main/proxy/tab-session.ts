@@ -54,6 +54,8 @@ export class TabSession {
       this.closed = true;
       this.channel?.close();
     });
+    // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
+    frontend.on('error', (error) => console.log(`[proxy] ${targetId}: DevTools socket error: ${error.message}`));
   }
 
   private onFrontendMessage(raw: string): void {
