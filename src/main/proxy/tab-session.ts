@@ -5,6 +5,9 @@ import type { TargetRegistry } from '../targets/registry.ts';
 import type { Channel } from './channel.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
+/** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
+const PROXY_REQUEST_ID_BASE = 1_000_000_000;
+const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
 
 interface CdpMessage {
   id?: number;
@@ -37,6 +40,9 @@ export class TabSession {
   private generation = 0;
   /** Requests the app has not answered yet; failed explicitly if the app goes away. */
   private pending = new Set<number>();
+  private nextProxyRequestId = PROXY_REQUEST_ID_BASE;
+  private proxyRequests = new Map<number, (response: CdpMessage) => void>();
+  private profilingStarted: Promise<unknown> | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -89,6 +95,21 @@ export class TabSession {
       case 'Target.setRemoteLocations':
         this.reply(message, { result: {} });
         return;
+      case 'Tracing.getCategories':
+        this.reply(message, { result: { categories: [] } });
+        return;
+      case 'Tracing.start':
+        if (!this.channel) {
+          this.reply(message, { error: { code: -32000, message: 'The app is not attached' } });
+          return;
+        }
+        this.reply(message, { result: {} });
+        this.profilingStarted = this.startCpuProfile();
+        return;
+      case 'Tracing.end':
+        this.reply(message, { result: {} });
+        void this.finishCpuProfile();
+        return;
       default:
         this.reply(message, { error: { code: -32601, message: `'${message.method}' wasn't found` } });
     }
@@ -135,7 +156,15 @@ export class TabSession {
       } catch {
         return;
       }
-      if (message.id !== undefined) this.pending.delete(message.id);
+      if (message.id !== undefined) {
+        const proxyRequest = this.proxyRequests.get(message.id);
+        if (proxyRequest) {
+          this.proxyRequests.delete(message.id);
+          proxyRequest(message);
+          return;
+        }
+        this.pending.delete(message.id);
+      }
       this.send({ ...message, sessionId });
     });
     channel.onClose((reason) => this.detach(sessionId, pageTargetId, reason));
@@ -156,10 +185,57 @@ export class TabSession {
       this.send({ id, sessionId, error: { code: -32000, message: `Target closed: ${reason}` } });
     }
     this.pending.clear();
+    for (const resolve of this.proxyRequests.values()) resolve({ error: { code: -32000, message: `Target closed: ${reason}` } });
+    this.proxyRequests.clear();
     this.channel = null;
     this.sessionId = null;
     this.send({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: pageTargetId } });
     if (!this.closed) void this.attachLoop();
+  }
+
+  /**
+   * The Performance panel records through `Tracing` on the tab target, which V8 alone doesn't
+   * implement. A V8 CPU profile, wrapped the way DevTools wraps imported .cpuprofile files, gives
+   * it a JavaScript flame chart instead of a failed recording.
+   */
+  private async startCpuProfile(): Promise<void> {
+    await this.requestApp('Profiler.enable');
+    await this.requestApp('Profiler.setSamplingInterval', { interval: CPU_PROFILE_SAMPLING_INTERVAL_US });
+    await this.requestApp('Profiler.start');
+  }
+
+  private async finishCpuProfile(): Promise<void> {
+    await this.profilingStarted?.catch(() => undefined);
+    this.profilingStarted = null;
+    const response = this.channel ? await this.requestApp('Profiler.stop') : null;
+    const profile = (response?.result as { profile?: { startTime: number; endTime: number } } | undefined)?.profile;
+    const events = profile
+      ? [
+          {
+            cat: 'disabled-by-default-devtools.timeline',
+            name: 'CpuProfile',
+            ph: 'X',
+            pid: 1,
+            tid: 1,
+            ts: profile.startTime,
+            dur: profile.endTime - profile.startTime,
+            args: { data: { cpuProfile: profile } },
+            id: '0x1',
+          },
+        ]
+      : [];
+    this.send({ method: 'Tracing.dataCollected', params: { value: events } });
+    this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
+  }
+
+  private requestApp(method: string, params?: unknown): Promise<CdpMessage> {
+    const channel = this.channel;
+    if (!channel) return Promise.resolve({ error: { code: -32000, message: 'The app is not attached' } });
+    const id = this.nextProxyRequestId++;
+    return new Promise((resolve) => {
+      this.proxyRequests.set(id, resolve);
+      channel.send(JSON.stringify({ id, method, ...(params === undefined ? {} : { params }) }));
+    });
   }
 
   private reply(request: CdpMessage, body: { result: unknown } | { error: { code: number; message: string } }): void {

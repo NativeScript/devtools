@@ -7,9 +7,14 @@ import { TabSession } from '../src/main/proxy/tab-session.ts';
 import type { TargetRegistry } from '../src/main/targets/registry.ts';
 
 class FakeApp extends ChannelBase implements Channel {
-  sent: Record<string, unknown>[] = [];
+  sent: Record<string, any>[] = [];
   send(message: string): void {
-    this.sent.push(JSON.parse(message));
+    const parsed = JSON.parse(message);
+    this.sent.push(parsed);
+    if (parsed.method?.startsWith('Profiler.')) {
+      const result = parsed.method === 'Profiler.stop' ? { profile: { nodes: [], startTime: 10, endTime: 50, samples: [], timeDeltas: [] } } : {};
+      queueMicrotask(() => this.reply({ id: parsed.id, result }));
+    }
   }
   close(): void {
     this.emitClose('closed by proxy');
@@ -111,6 +116,32 @@ test('detaches on app exit, fails in-flight requests, and re-attaches when the a
     ).params;
     assert.notEqual(second.targetInfo.targetId, first.targetInfo.targetId);
     assert.equal(apps.length, 2);
+  } finally {
+    close();
+  }
+});
+
+test('records Performance traces as V8 CPU profiles without leaking proxy replies', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    await next((m) => m.method === 'Target.attachedToTarget');
+
+    send({ id: 2, method: 'Tracing.start', params: { transferMode: 'ReportEvents' } });
+    assert.deepEqual((await next((m) => m.id === 2)).result, {});
+    send({ id: 3, method: 'Tracing.end' });
+    const collected = await next((m) => m.method === 'Tracing.dataCollected');
+    const [event] = collected.params.value;
+    assert.equal(event.name, 'CpuProfile');
+    assert.equal(event.dur, 40);
+    assert.deepEqual(event.args.data.cpuProfile.samples, []);
+    assert.equal((await next((m) => m.method === 'Tracing.tracingComplete')).params.dataLossOccurred, false);
+
+    assert.deepEqual(
+      apps[0].sent.map((m) => m.method),
+      ['Profiler.enable', 'Profiler.setSamplingInterval', 'Profiler.start', 'Profiler.stop'],
+    );
+    assert.ok(apps[0].sent.every((m) => m.id >= 1_000_000_000));
   } finally {
     close();
   }

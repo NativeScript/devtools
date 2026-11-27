@@ -250,5 +250,16 @@ try {
   console.log(`\nscreenshots in ${out}`);
 } finally {
   writeFileSync(path.join(out, 'cdp.log'), cdpLog.join('\n'));
-  await app.close();
+  const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)]);
+  if (!closed) {
+    const pid = app.process().pid;
+    console.log(`WARN - app.close() timed out; sampling pid ${pid} into ${path.join(out, 'quit-hang-sample.txt')}`);
+    try {
+      execFileSync('sample', [String(pid), '3', '-file', path.join(out, 'quit-hang-sample.txt')], { stdio: 'ignore' });
+    } catch {
+      // Diagnostics only.
+    }
+    app.process().kill('SIGKILL');
+    process.exitCode = 1;
+  }
 }

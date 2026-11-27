@@ -3,7 +3,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import type { ManualConnectionRequest } from '../shared/types.ts';
 import { DevtoolsWindows } from './devtools-windows.ts';
 import { delay } from './exec.ts';
-import { resolveFrontendDist } from './frontend.ts';
+import { resolveAngularDevtoolsDist, resolveFrontendDist } from './frontend.ts';
 import { startProxyServer, type ProxyServer } from './proxy/server.ts';
 import { AndroidProvider } from './targets/android.ts';
 import { IosSimulatorProvider } from './targets/ios-simulator.ts';
@@ -61,6 +61,7 @@ async function main(): Promise<void> {
     preferredPort: Number(process.env.NS_DEVTOOLS_PORT) || DEFAULT_PROXY_PORT,
     logTraffic: process.env.NS_DEVTOOLS_LOG_CDP === '1',
     frontendDist,
+    angularDevtoolsDist: resolveAngularDevtoolsDist(app.getAppPath()),
   });
   console.log(`[proxy] listening on http://127.0.0.1:${proxy.port}/json/list`);
   console.log(`[proxy] frontend: ${frontendDist ?? "Electron's bundled DevTools"}`);

@@ -12,6 +12,8 @@ const INSPECTOR_PATH = '/inspector/';
 /** For frontends running with targetType=tab; survives app restarts (see TabSession). */
 const TAB_PATH = '/tab/';
 const FRONTEND_PATH = '/frontend/';
+/** Loaded by the frontend's Angular panel, from the same origin so it can postMessage freely. */
+const ANGULAR_DEVTOOLS_PATH = '/angular-devtools/';
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 /**
  * Besides these and our own origin (the frontend we serve), anything could be a web page in the
@@ -34,6 +36,8 @@ export interface ProxyOptions {
   logTraffic: boolean;
   /** Directory of the NativeScript DevTools frontend build, served under /frontend/. */
   frontendDist: string | null;
+  /** Directory of the Angular DevTools UI build, served under /angular-devtools/. */
+  angularDevtoolsDist: string | null;
 }
 
 /**
@@ -49,6 +53,9 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
   const tabWebSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${TAB_PATH}${encodeURIComponent(targetId)}`;
   const frontendUrl = (targetId: string) =>
     devtoolsFrontendUrl(tabWebSocketUrl(targetId), options.frontendDist ? `http://127.0.0.1:${port}${FRONTEND_PATH.slice(0, -1)}` : null);
+  const staticRoots = new Map<string, string>();
+  if (options.frontendDist) staticRoots.set(FRONTEND_PATH, options.frontendDist);
+  if (options.angularDevtoolsDist) staticRoots.set(ANGULAR_DEVTOOLS_PATH, options.angularDevtoolsDist);
   const isAllowedOrigin = (origin: string | undefined) =>
     origin === undefined || ALLOWED_ORIGINS.has(origin) || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
 
@@ -72,9 +79,11 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       return;
     }
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
-    if (pathname.startsWith(FRONTEND_PATH) && options.frontendDist) {
-      await serveStaticFile(options.frontendDist, pathname.slice(FRONTEND_PATH.length), response);
-      return;
+    for (const [prefix, root] of staticRoots) {
+      if (pathname.startsWith(prefix)) {
+        await serveStaticFile(root, pathname.slice(prefix.length), response);
+        return;
+      }
     }
     const path = pathname.replace(/\/$/, '');
     const json = (body: unknown) => {
