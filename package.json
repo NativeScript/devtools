@@ -1,0 +1,40 @@
+{
+  "name": "nativescript-devtools",
+  "version": "0.1.0",
+  "description": "Chrome DevTools shell for NativeScript apps",
+  "main": "out/main/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test 'test/**/*.test.ts'",
+    "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NativeScript/nativescript-devtools.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NativeScript/nativescript-devtools/issues"
+  },
+  "homepage": "https://github.com/NativeScript/nativescript-devtools#readme",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.5.0",
+    "electron-vite": "^6.0.0",
+    "playwright-core": "^1.65.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
+  "allowScripts": {
+    "electron@45.5.0": true
+  },
+  "productName": "NativeScript DevTools",
+  "private": true
+}

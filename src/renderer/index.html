@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:*"
+    />
+    <title>NativeScript DevTools</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>NativeScript DevTools</h1>
+      <span id="status" class="muted" aria-live="polite"></span>
+    </header>
+
+    <main>
+      <section aria-labelledby="apps-heading">
+        <div class="section-head">
+          <h2 id="apps-heading">Running apps</h2>
+          <button id="refresh" type="button" class="secondary">Refresh</button>
+        </div>
+        <div id="targets"></div>
+      </section>
+
+      <section aria-labelledby="manual-heading">
+        <h2 id="manual-heading">Connect manually</h2>
+        <form id="manual">
+          <input
+            id="manual-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="ws://127.0.0.1:40000, localhost:18183, or a devtools://…?ws= URL"
+            aria-label="Connection URL"
+          />
+          <select id="manual-kind" aria-label="Connection type">
+            <option value="websocket">WebSocket (CDP)</option>
+            <option value="ios-socket">NativeScript iOS socket</option>
+          </select>
+          <button type="submit">Connect</button>
+        </form>
+        <p id="manual-error" class="error" role="alert" hidden></p>
+      </section>
+    </main>
+
+    <footer class="muted">
+      Chrome can also discover these apps: add <code id="discovery">127.0.0.1</code> under
+      <code>chrome://inspect</code> → Configure.
+    </footer>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
