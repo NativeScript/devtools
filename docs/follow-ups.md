@@ -55,7 +55,16 @@ would remove it:
 - **No disconnect signal reaches JS.** A DevTools disconnect during inspect mode leaves device
   touches swallowed until the next `Overlay.enable` or pick, and an idle cast keeps polling until a
   frame goes unacked.
-- **Cost:** casting a changing UI costs about 30–40% app CPU at about 6 fps on an iOS simulator.
+- **Host-side screencast for real devices.**
+  - Android, emulators and phones alike: stream via scrcpy's server over adb (H.264, about 60 fps,
+    with input control). The tab session already serves `Page.screencast*` from any provider that
+    implements `startScreencast`.
+  - Physical iPhones: QuickTime-style USB capture through CoreMediaIO
+    (`kCMIOHardwarePropertyAllowScreenCaptureDevices`, then the device as an `AVCaptureDevice`).
+    This needs physical-iPhone support in the shell first (a usbmux tunnel to the inspector), and
+    probably a one-time Camera permission.
+- **Smoother screencast:** decode H.264 into a `<video>` in the fork instead of painting JPEG frames
+  on a canvas.
 
 ## Runtime
 
