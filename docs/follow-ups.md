@@ -46,9 +46,8 @@ would remove it:
 
 ## Layout inspection
 
-- **Open the `@nativescript/core` PR** for `feat/debugger-layout-inspection` (local, 5 commits),
-  after review.
-- **Android** is implemented to the same contract but has never been run.
+- **Get NativeScript/NativeScript#11689 merged** (highlight, tap-to-inspect, box model, hit testing).
+  It's a draft until the Android half, implemented to the same contract, has been run.
 - **Input forwarding:** clicks, scrolls and keys from the screencast (`Input.*`) to the app.
 - **Coverage:** other windows (likely the keyboard) aren't captured or hit-tested, and content in
   modals doesn't resolve to a node.

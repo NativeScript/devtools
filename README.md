@@ -179,8 +179,8 @@ itself from a host-side capture:
   adds the element title on top.
 
 **Highlight and inspect** need `@nativescript/core` with the debugger's layout support: an
-`Overlay` domain, plus `DOM.getBoxModel`/`getNodeForLocation`. It's on the local branch
-`feat/debugger-layout-inspection` in the NativeScript repo and not released yet.
+`Overlay` domain, plus `DOM.getBoxModel`/`getNodeForLocation`. That is NativeScript/NativeScript#11689,
+not merged yet.
 
 `node scripts/smoke-layout.mjs --udid <sim> --bundle <app id> --node-id <view id>` checks it. It
 writes `READY-FOR-TAP` and waits for a tap on the device for the tap-to-inspect step; pass
