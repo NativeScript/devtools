@@ -17,12 +17,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/NativeScript/nativescript-devtools.git"
+    "url": "git+https://github.com/NativeScript/devtools.git"
   },
   "bugs": {
-    "url": "https://github.com/NativeScript/nativescript-devtools/issues"
+    "url": "https://github.com/NativeScript/devtools/issues"
   },
-  "homepage": "https://github.com/NativeScript/nativescript-devtools#readme",
+  "homepage": "https://github.com/NativeScript/devtools#readme",
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
