@@ -81,7 +81,31 @@ export class TabSession {
       return;
     }
     if (this.handleScreencastCommand(message)) return;
+    if (message.method === 'DOM.resolveNode') {
+      void this.resolveNode(message);
+      return;
+    }
     this.forwardToApp(message);
+  }
+
+  /**
+   * The app's DOM domain is JavaScript and can't hand out V8 object ids, but `@nativescript/core`
+   * publishes a lookup that `Runtime.evaluate` can turn into a remote object.
+   */
+  private async resolveNode(message: CdpMessage): Promise<void> {
+    const params = (message.params ?? {}) as { nodeId?: number; backendNodeId?: number; objectGroup?: string };
+    const nodeId = Number(params.nodeId ?? params.backendNodeId);
+    const response = await this.requestApp('Runtime.evaluate', {
+      expression: `globalThis.__inspector?.getViewById?.(${nodeId})`,
+      objectGroup: params.objectGroup,
+      silent: true,
+    });
+    const { result, exceptionDetails } = (response.result ?? {}) as { result?: { objectId?: string }; exceptionDetails?: unknown };
+    if (exceptionDetails || !result?.objectId) {
+      this.reply(message, { error: { code: -32000, message: 'No view for the given node id' } });
+      return;
+    }
+    this.reply(message, { result: { object: result } });
   }
 
   private forwardToApp(message: CdpMessage): void {

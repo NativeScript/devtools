@@ -196,3 +196,27 @@ test('leaves screencasts to the app when the target has no host capture', async 
     close();
   }
 });
+
+test('answers DOM.resolveNode with the remote object core looks up', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 7, objectGroup: 'elements' }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const [evaluate] = apps[0].sent;
+    assert.equal(evaluate.method, 'Runtime.evaluate');
+    assert.match(evaluate.params.expression, /getViewById\?\.\(7\)$/);
+    assert.equal(evaluate.params.objectGroup, 'elements');
+    apps[0].reply({ id: evaluate.id, result: { result: { type: 'object', className: 'Label', objectId: '1.1.1' } } });
+    assert.deepEqual((await next((m) => m.id === 2)).result, { object: { type: 'object', className: 'Label', objectId: '1.1.1' } });
+
+    send({ id: 3, method: 'DOM.resolveNode', params: { backendNodeId: 8 }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    apps[0].reply({ id: apps[0].sent[1].id, result: { result: { type: 'undefined' } } });
+    assert.ok((await next((m) => m.id === 3)).error);
+  } finally {
+    close();
+  }
+});
