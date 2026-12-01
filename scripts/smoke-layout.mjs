@@ -110,6 +110,20 @@ try {
   simScreenshot('2-hover-device.png');
   console.log(`info - look at 2-hover-devtools.png (canvas) and 2-hover-device.png (device) for the #${viewId} highlight`);
 
+  const reference = await devtools.evaluate(
+    async ([helpers, id]) => {
+      const { all, target } = await (0, eval)(`${helpers}; nsLayoutHelpers`)();
+      const node = all.find((n) => n.getAttribute?.('id') === id);
+      const object = await node.resolveToObject('smoke');
+      const resolved = await object?.callFunctionJSON(function () { return this.id; });
+      await target.domAgent().invoke_setInspectedNode({ nodeId: node.id });
+      const dollar = await target.runtimeAgent().invoke_evaluate({ expression: '$0.id', returnByValue: true, includeCommandLineAPI: true });
+      return [resolved, dollar.result?.value];
+    },
+    [pageHelpers, viewId],
+  );
+  check(reference.every((value) => value === viewId), `DOM.resolveNode and $0 give the view (${reference})`);
+
   // 3. Inspect from the screencast: hover and click the view's centre on the canvas.
   const target = await devtools.evaluate(
     async ([helpers, id]) => {
