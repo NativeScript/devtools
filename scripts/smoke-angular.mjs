@@ -3,7 +3,11 @@
 // component tree of a NativeScript Angular app (with the app-side backend), keeps working across an
 // app restart, and reports "not detected" for a non-Angular app.
 //
-//   node scripts/smoke-angular.mjs --udid <sim> --ng-bundle <angular app id> --plain-bundle <non-Angular app id>
+//   node scripts/smoke-angular.mjs --udid <sim> | --serial <adb serial>
+//     --ng-bundle <angular app id> --plain-bundle <non-Angular app id>
+//
+// The Angular app may import the backend, or leave it to the panel to inject (needs a
+// @nativescript/core with `__inspector.getRootView`); --expect-injected checks for the latter.
 //
 // Needs NS_DEVTOOLS_FRONTEND_PATH and NS_DEVTOOLS_ANGULAR_UI_PATH (or vendored copies). Apps on the
 // same simulator suspend each other when backgrounded, so the app under test is relaunched first.
@@ -16,24 +20,33 @@ import { _electron as electron } from 'playwright-core';
 const { values } = parseArgs({
   options: {
     udid: { type: 'string' },
+    serial: { type: 'string' },
+    'expect-injected': { type: 'boolean', default: false },
     'ng-bundle': { type: 'string' },
     'plain-bundle': { type: 'string' },
     out: { type: 'string', default: 'smoke-output/angular' },
     port: { type: 'string', default: '9460' },
   },
 });
-const { udid, port } = values;
+const { udid, serial, port } = values;
 const ngBundle = values['ng-bundle'];
 const plainBundle = values['plain-bundle'];
-if (!udid || !ngBundle || !plainBundle) {
-  console.error('usage: smoke-angular.mjs --udid <udid> --ng-bundle <id> --plain-bundle <id>');
+if (!(udid || serial) || !ngBundle || !plainBundle) {
+  console.error('usage: smoke-angular.mjs --udid <udid> | --serial <adb serial> --ng-bundle <id> --plain-bundle <id>');
   process.exit(2);
 }
 const out = path.resolve(values.out);
 mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const targetId = (bundle) => (serial ? `android:${serial}:${bundle}` : `ios-simulator:${udid}:${bundle}`);
 const simctl = (...args) => execFileSync('xcrun', ['simctl', ...args], { encoding: 'utf8' });
+const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8' });
 const relaunch = (bundle) => {
+  if (serial) {
+    adb('shell', 'am', 'force-stop', bundle);
+    adb('shell', 'am', 'start', '-n', `${bundle}/com.tns.NativeScriptActivity`);
+    return;
+  }
   try {
     simctl('terminate', udid, bundle);
   } catch {
@@ -48,7 +61,7 @@ function check(condition, message) {
 }
 
 async function openAngularPanel(app, launcher, bundle) {
-  const row = launcher.locator(`li[data-target-id="ios-simulator:${udid}:${bundle}"]`);
+  const row = launcher.locator(`li[data-target-id="${targetId(bundle)}"]`);
   await row.waitFor({ timeout: 20000 });
   const [devtools] = await Promise.all([app.waitForEvent('window'), row.locator('button').click()]);
   await devtools.waitForLoadState('domcontentloaded');
@@ -98,6 +111,19 @@ try {
 
   // 1. Angular app: component tree and properties.
   const devtools = await openAngularPanel(app, launcher, ngBundle);
+  if (values['expect-injected']) {
+    const scripts = await devtools.evaluate(async () => {
+      const SDK = await import('./core/sdk/sdk.js');
+      const pageTarget = () => SDK.TargetManager.TargetManager.instance().primaryPageTarget();
+      for (let i = 0; i < 40 && !pageTarget(); i++) await new Promise((resolve) => setTimeout(resolve, 250));
+      const target = pageTarget();
+      const injected = () => target.model(SDK.DebuggerModel.DebuggerModel).scripts().some((s) => s.sourceURL === 'ns-angular-devtools-backend.js');
+      for (let i = 0; i < 40 && !injected(); i++) await new Promise((resolve) => setTimeout(resolve, 250));
+      const response = await target.runtimeAgent().invoke_evaluate({ expression: 'typeof globalThis.__nsDevtoolsGetRootView', returnByValue: true });
+      return { injected: injected(), appAccessor: response.result?.value };
+    });
+    check(scripts.injected && scripts.appAccessor === 'undefined', `the panel injected the backend into an app without the workaround (${JSON.stringify(scripts)})`);
+  }
   // The UI reopens on the last sub-tab it showed (kept in localStorage).
   check(await waitForText(devtools, 'Components', 30000), 'Angular DevTools UI loaded');
   await (await uiFrame(devtools)).locator('text=Components').first().click();
@@ -138,7 +164,7 @@ try {
           try { component = ng.getComponent(view); } catch {}
           view.eachChildView?.((child) => { walk(child); return !component; });
         };
-        walk(globalThis.__nsDevtoolsGetRootView());
+        walk((globalThis.__inspector?.getRootView ?? globalThis.__nsDevtoolsGetRootView)());
         if (component) ng.applyChanges(component);
         return Boolean(component);
       })()`,

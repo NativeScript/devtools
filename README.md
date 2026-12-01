@@ -31,9 +31,13 @@ to `smoke-output/`. In order, it:
 - kills and relaunches the app, then reconnects;
 - connects manually to the raw iOS socket and to a Node inspector over WebSocket.
 
+`node scripts/smoke-android.mjs --serial <adb serial> --app <package>` covers the same ground on an
+Android device, plus node references and highlight/inspect on the device.
+
 `npm run smoke:angular -- --udid <sim> --ng-bundle <Angular app id> --plain-bundle <non-Angular app id>`
 is the Angular DevTools acceptance test. It checks that the Angular tab shows the component tree
 and properties, recovers after an app restart, and reports "not detected" for a non-Angular app.
+Pass `--serial <adb serial>` instead of `--udid` for Android.
 
 ### Frontend builds
 
@@ -65,7 +69,8 @@ $BAZELISK build --//devtools:debug=true //devtools/projects/shell-nativescript/s
 ```
 
 Copy the UI output into `dist-ns/angular-devtools-ui/` (what `link-builds` points at). The backend
-bundle is the file the app imports; the current build is at `dist-ns/ns-angular-devtools-backend.js`.
+bundle goes next to it as `dist-ns/angular-devtools-ui/ns-backend.js`, where the Angular panel fetches
+it to inject into the app.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
 proxy port (default 9339; a random port if that one is busy).
@@ -115,7 +120,7 @@ window reload:
 - **Restarts:** targets are keyed by simulator and bundle id, not by port, so the proxy finds the
   new process after a restart and posts a fresh `AttachRequest`.
 
-### Android (implemented, not yet tested)
+### Android
 
 - Debug builds serve CDP over a WebSocket on the abstract socket `<appId>-inspectorServer` from
   launch onwards.
@@ -142,17 +147,21 @@ result is a JavaScript flame chart.
 
 ### Angular DevTools
 
-- **In the app:** a dev-only import runs the Angular DevTools backend, built for NativeScript.
+- **In the app:** the Angular DevTools backend, built for NativeScript.
   - It walks the NativeScript view tree through Angular's `ng` debug API.
   - It sends messages through a CDP binding (`__nsNgDevtoolsSend`) and receives them on
     `globalThis.__nsNgDevtoolsReceive`.
-  - Its only outside dependency is `globalThis.__nsDevtoolsGetRootView`.
+  - It starts from `__inspector.getRootView()`, which `@nativescript/core` publishes in debug builds
+    (NativeScript/NativeScript#11689, not merged yet).
 - **In DevTools:** the frontend's Angular panel loads the UI from `/angular-devtools/` in an iframe
   and relays between the iframe and the app.
-  - Each time an app process attaches, it adds the binding and waits for the backend.
+  - Each time an app process attaches, it adds the binding. If the app is in Angular dev mode and
+    has no backend yet, it injects `/angular-devtools/ns-backend.js` with `Runtime.evaluate`. The app
+    needs no code of its own.
   - Only then does it (re)load the UI, so an app restart gets a fresh UI.
 
-App side, in `main.ts` before bootstrapping:
+With a `@nativescript/core` that lacks `__inspector.getRootView`, import the backend in `main.ts`
+before bootstrapping:
 
 ```ts
 import { Application } from '@nativescript/core';
@@ -160,6 +169,12 @@ import { Application } from '@nativescript/core';
 // ns-angular-devtools-backend.js is the shell-nativescript backend_bundle, copied into the app.
 if (__DEV__) require('./ns-angular-devtools-backend.js');
 ```
+
+### Node references
+
+The app's `DOM` domain is JavaScript, so it can't mint V8 object ids. The proxy answers
+`DOM.resolveNode` by evaluating core's `__inspector.getViewById`, which makes *Store as global
+variable* and friends work. Core handles `$0` itself.
 
 ### Layout inspection
 

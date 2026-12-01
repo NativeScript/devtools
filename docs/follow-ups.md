@@ -2,29 +2,16 @@
 
 Open items from the first iteration, roughly in priority order.
 
-## Angular DevTools without app changes
+## Original plan for this repo
 
-Today the Angular tab needs a dev-only import in the app's `main.ts` (see the README). Two changes
-would remove it:
+From the 2021 placeholder README:
+- publish the Electron app as `@nativescript/devtools`;
+- phase 2: CSS edits from the DevTools UI, following Teodor's CSS exploration.
 
-1. **Expose the root view from `@nativescript/core`'s inspector module.**
-   - `tns_modules/inspector_modules` is only loaded by the runtime in debug builds with the inspector
-     on, and already has the right lookup: `getAppRootView()` in
-     `packages/core/debugger/devtools-elements.common.ts`, which also handles Android through the
-     activity callbacks.
-   - Publishing it as `globalThis.__nsDevtoolsGetRootView` there makes it available exactly when
-     debugging.
-   - Why nothing else works today:
-     - `DOM.resolveNode` is stubbed in `webinspector-dom.ts`, and a JS domain dispatcher can't mint
-       V8 object ids anyway.
-     - The runtime keeps registered dispatchers in a native map (`Domains` in
-       `JsV8InspectorClient.mm`).
-     - Bundling hides `@nativescript/core` from `require`.
-2. **Inject the backend from the Angular panel.**
-   - On each page attach, if the app has `ng` (dev mode) and no `__nsNgDevtoolsReceive`, the panel
-     fetches the backend bundle from the shell and runs it with `Runtime.evaluate`. Loading it into a
-     running app this way already works when the root-view accessor exists.
-   - Keep the manual import as the fallback for older `@nativescript/core`.
+## Node references
+
+- **Answer `DOM.resolveNode` in the runtimes** (`V8InspectorSession::wrapObject`), so it also works
+  in stock Chrome DevTools. Today only our proxy answers it, from core's `__inspector.getViewById`.
 
 ## Angular DevTools gaps
 
@@ -47,7 +34,7 @@ would remove it:
 ## Layout inspection
 
 - **Get NativeScript/NativeScript#11689 merged** (highlight, tap-to-inspect, box model, hit testing).
-  It's a draft until the Android half, implemented to the same contract, has been run.
+  Run on an iOS simulator and an Android 13 device. Still a draft.
 - **Input forwarding:** clicks, scrolls and keys from the screencast (`Input.*`) to the app.
 - **Coverage:** other windows (likely the keyboard) aren't captured or hit-tested, and content in
   modals doesn't resolve to a node.
@@ -76,6 +63,15 @@ would remove it:
   `Runtime.evaluate`.
 - **`WorkerInspectorClient`** likely has a related session-reset problem in `DrainIncoming`.
 - **Check the Android runtime** for the same pause-inside-dispatch problem.
+- **Android re-dispatches events as commands.** `inspectorSendEventCallback` sends the event and then
+  also calls `dispatchMessage` with it, so each one costs a "Message must have integer 'id' property"
+  error in DevTools.
+
+## Webpack
+
+- **Prerelease core loses the inspector modules on Android.** `shouldIncludeInspectorModules` checks
+  core against `>=8.7.0` without `includePrerelease`, so any `@next` core has no Elements or Network
+  on Android.
 
 ## Shell and frontend
 
@@ -88,7 +84,6 @@ would remove it:
 - **CLI hook:** have `ns run`/`ns debug` tell the shell which app to open instead of relying on
   discovery. The hook could also make the app wait for the debugger on launch, which closes the
   early-startup gap after restarts.
-- **Android:** connect is implemented but untested end to end.
 - **iOS physical devices:** usbmux tunnelling.
 - **Electron/Node `ERR_OUT_OF_RANGE` from `TCP.onStreamRead`** during teardown. The main process now
   logs it instead of showing a blocking error box; it's worth reporting upstream with a repro.
