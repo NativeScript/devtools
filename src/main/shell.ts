@@ -14,11 +14,18 @@ export interface LauncherActions {
 
 export type OpenDevtools = (target: Target) => OpenResult | void | Promise<OpenResult | void>;
 
-/** The target providers and the actions on them, shared by the Electron app and the CLI. */
-export function createShell(appRoot: string, open: OpenDevtools): { registry: TargetRegistry; actions: LauncherActions } {
+/**
+ * The target providers and the actions on them, shared by the Electron app and the CLI.
+ * `simDeviceSets`: extra `simctl --set` device sets to search for simulators.
+ */
+export function createShell(
+  appRoot: string,
+  open: OpenDevtools,
+  options: { simDeviceSets?: string[] } = {},
+): { registry: TargetRegistry; actions: LauncherActions } {
   const manual = new ManualProvider();
   const registry = new TargetRegistry([
-    new IosSimulatorProvider({ simCaptureBinary: simCaptureBinary(appRoot) }),
+    new IosSimulatorProvider({ simCaptureBinary: simCaptureBinary(appRoot), deviceSets: options.simDeviceSets }),
     new AndroidProvider(),
     manual,
   ]);

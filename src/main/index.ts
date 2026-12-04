@@ -30,9 +30,17 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 async function main(): Promise<void> {
-  const { registry, actions } = createShell(app.getAppPath(), (target) => {
-    devtools!.open(target);
-  });
+  const simDeviceSets = (process.env.NS_DEVTOOLS_SIM_DEVICE_SETS ?? '')
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map((deviceSet) => path.resolve(deviceSet));
+  const { registry, actions } = createShell(
+    app.getAppPath(),
+    (target) => {
+      devtools!.open(target);
+    },
+    { simDeviceSets },
+  );
   let launcher: BrowserWindow | null = null;
   let proxy: ProxyServer | null = null;
   let devtools: DevtoolsWindows | null = null;

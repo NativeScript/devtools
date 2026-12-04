@@ -159,7 +159,10 @@ publishes the build, and `frontend.json` gets the new tag and the SHA-256 from t
 Angular DevTools build comes from.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
-proxy port (default 9339; a random port if that one is busy).
+proxy port (default 9339; a random port if that one is busy). `NS_DEVTOOLS_SIM_DEVICE_SETS` lists
+extra simulator device sets (`xcrun simctl --set <path>`) to search besides Xcode's default one,
+separated by `:`. Simulators in those sets get no host-side screencast, since sim-capture only
+searches the default set.
 
 ### The npm package
 
