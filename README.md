@@ -216,6 +216,13 @@ window reload:
 - DevTools handles this like a cross-process navigation in Chrome. The window stays open,
   breakpoints are re-applied to the new process, and the Console clears unless *Preserve log* is on.
 
+### Closing a window
+
+When a DevTools window closes, or the shell quits, the proxy sends the app `Debugger.resume` and
+`Debugger.disable` before it drops the connection, waiting up to a second for the replies. This hands
+the app back in a known state (running, debugger off, breakpoints removed) instead of relying on what
+each runtime does when its inspector client goes away.
+
 ### iOS simulator
 
 - **Discovery** lists `UIKitApplication:*` jobs per booted simulator (`simctl spawn … launchctl list`).

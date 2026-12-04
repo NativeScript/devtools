@@ -12,6 +12,7 @@ import { AppStorage } from './storage.ts';
 import type { ExtraTarget, ExtraTargetProvider } from './extra-target.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
+const RELEASE_TIMEOUT_MS = 1000;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
@@ -71,6 +72,7 @@ export class TabSession {
   private attachingExtraTargets = false;
   /** Native debuggers attach only while the frontend asks for them; attaching stops the app briefly and locks out Xcode and Android Studio. */
   private nativeDebugging = process.env.NS_DEVTOOLS_NATIVE_DEBUG === '1';
+  private released: Promise<void> | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
@@ -79,15 +81,33 @@ export class TabSession {
     this.log = log;
     this.extraTargetProvider = extraTargets;
     frontend.on('message', (data) => this.onFrontendMessage(data.toString()));
-    frontend.on('close', () => {
-      this.closed = true;
-      this.stopHostScreencast();
-      this.stopNativeLogs();
-      this.channel?.close();
-      for (const extra of this.extraTargets.values()) extra.close();
-    });
+    frontend.on('close', () => void this.close());
     // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
     frontend.on('error', (error) => console.log(`[proxy] ${targetId}: DevTools socket error: ${error.message}`));
+  }
+
+  /**
+   * Ends the session and hands the app back in a known state: running, with the debugger off and its
+   * breakpoints removed, rather than however the runtime treats a session whose client went away.
+   */
+  close(): Promise<void> {
+    this.released ??= this.release();
+    return this.released;
+  }
+
+  private async release(): Promise<void> {
+    this.closed = true;
+    this.stopHostScreencast();
+    this.stopNativeLogs();
+    // A native debugger can hold the app stopped, which would leave the requests below unanswered.
+    for (const extra of this.extraTargets.values()) extra.close();
+    const channel = this.channel;
+    if (!channel) return;
+    await Promise.all([
+      this.requestApp('Debugger.resume', undefined, { timeoutMs: RELEASE_TIMEOUT_MS }),
+      this.requestApp('Debugger.disable', undefined, { timeoutMs: RELEASE_TIMEOUT_MS }),
+    ]);
+    channel.close();
   }
 
   private onFrontendMessage(raw: string): void {
@@ -524,12 +544,23 @@ export class TabSession {
     this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
   }
 
-  private requestApp(method: string, params?: unknown): Promise<CdpMessage> {
+  private requestApp(method: string, params?: unknown, options: { timeoutMs?: number } = {}): Promise<CdpMessage> {
     const channel = this.channel;
     if (!channel) return Promise.resolve({ error: { code: -32000, message: 'The app is not attached' } });
     const id = this.nextProxyRequestId++;
     return new Promise((resolve) => {
-      this.proxyRequests.set(id, resolve);
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              // Keeps the id claimed, so a late reply is dropped instead of reaching the frontend.
+              this.proxyRequests.set(id, () => {});
+              resolve({ error: { code: -32000, message: `'${method}' timed out` } });
+            }, options.timeoutMs);
+      this.proxyRequests.set(id, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
       channel.send(JSON.stringify({ id, method, ...(params === undefined ? {} : { params }) }));
     });
   }

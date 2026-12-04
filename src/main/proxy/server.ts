@@ -57,6 +57,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   let port = 0;
   const tabClients = new Map<string, number>();
+  const tabSessions = new Set<TabSession>();
 
   const webSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${INSPECTOR_PATH}${encodeURIComponent(targetId)}`;
   const tabWebSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${TAB_PATH}${encodeURIComponent(targetId)}`;
@@ -182,13 +183,15 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
           if (remaining > 0) tabClients.set(targetId, remaining);
           else tabClients.delete(targetId);
         });
-        new TabSession(
+        const session = new TabSession(
           frontend,
           targetId,
           registry,
           options.logTraffic ? trafficLogger(targetId) : undefined,
           nativeTargets,
         );
+        tabSessions.add(session);
+        frontend.on('close', () => void session.close().finally(() => tabSessions.delete(session)));
       } else {
         bridge(frontend, targetId);
       }
@@ -241,12 +244,14 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
     tabWebSocketUrl,
     frontendUrl,
     hasTabClient: (targetId) => tabClients.has(targetId),
-    close: () =>
-      new Promise((resolve) => {
+    close: async () => {
+      await Promise.all([...tabSessions].map((session) => session.close()));
+      await new Promise<void>((resolve) => {
         for (const client of wss.clients) client.terminate();
         server.close(() => resolve());
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }
 
