@@ -10,15 +10,22 @@ import type { TargetRegistry } from '../src/main/targets/registry.ts';
 
 class FakeApp extends ChannelBase implements Channel {
   sent: Record<string, any>[] = [];
+  /** How many messages the app had received when the proxy closed the connection. */
+  closedAfter: number | null = null;
+  answerDebugger = true;
   send(message: string): void {
     const parsed = JSON.parse(message);
     this.sent.push(parsed);
+    if (this.answerDebugger && (parsed.method === 'Debugger.resume' || parsed.method === 'Debugger.disable')) {
+      queueMicrotask(() => this.reply({ id: parsed.id, result: {} }));
+    }
     if (parsed.method?.startsWith('Profiler.')) {
       const result = parsed.method === 'Profiler.stop' ? { profile: { nodes: [], startTime: 10, endTime: 50, samples: [], timeDeltas: [] } } : {};
       queueMicrotask(() => this.reply({ id: parsed.id, result }));
     }
   }
   close(): void {
+    this.closedAfter ??= this.sent.length;
     this.emitClose('closed by proxy');
   }
   reply(message: unknown): void {
@@ -71,7 +78,12 @@ async function setup(options: { screencast?: (stopped: () => void) => Screencast
     frontend.close();
     server.close();
   };
-  return { apps, next, send, close, setRunning: (value: boolean) => (running = value) };
+  const closeFrontend = () =>
+    new Promise((resolve) => {
+      frontend.once('close', resolve);
+      frontend.close();
+    });
+  return { apps, next, send, close, closeFrontend, setRunning: (value: boolean) => (running = value) };
 }
 
 test('attaches the app as a page target and routes its session', async () => {
@@ -216,6 +228,44 @@ test('answers DOM.resolveNode with the remote object core looks up', async () =>
     await new Promise((resolve) => setTimeout(resolve, 20));
     apps[0].reply({ id: apps[0].sent[1].id, result: { result: { type: 'undefined' } } });
     assert.ok((await next((m) => m.id === 3)).error);
+  } finally {
+    close();
+  }
+});
+
+test('resumes the app and disables the debugger when the frontend leaves', async () => {
+  const { apps, next, send, close, closeFrontend } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+    send({ id: 2, method: 'Debugger.enable', sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    apps[0].reply({ id: 2, result: { debuggerId: 'd' } });
+    apps[0].reply({ method: 'Debugger.paused', params: { callFrames: [], reason: 'other' } });
+
+    await closeFrontend();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const released = apps[0].sent.slice(1);
+    assert.deepEqual(released.map((m) => m.method), ['Debugger.resume', 'Debugger.disable']);
+    assert.ok(released.every((m) => m.id >= 1_000_000_000));
+    assert.equal(apps[0].closedAfter, 3);
+  } finally {
+    close();
+  }
+});
+
+test('closes the app connection even when the app does not answer the release', async () => {
+  const { apps, next, send, close, closeFrontend } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    await next((m) => m.method === 'Target.attachedToTarget');
+    apps[0].answerDebugger = false;
+
+    await closeFrontend();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(apps[0].closedAfter, null);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(apps[0].closedAfter, 2);
   } finally {
     close();
   }

@@ -7,6 +7,7 @@ import type { ScreencastOptions } from '../screencast/source.ts';
 import type { Channel } from './channel.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
+const RELEASE_TIMEOUT_MS = 1000;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
@@ -48,6 +49,7 @@ export class TabSession {
   private screencast: ScreencastRelay | null = null;
   /** Set once the target turned out to have no host capture; the app then gets the commands. */
   private screencastOnApp = false;
+  private released: Promise<void> | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -55,13 +57,30 @@ export class TabSession {
     this.registry = registry;
     this.log = log;
     frontend.on('message', (data) => this.onFrontendMessage(data.toString()));
-    frontend.on('close', () => {
-      this.closed = true;
-      this.stopHostScreencast();
-      this.channel?.close();
-    });
+    frontend.on('close', () => void this.close());
     // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
     frontend.on('error', (error) => console.log(`[proxy] ${targetId}: DevTools socket error: ${error.message}`));
+  }
+
+  /**
+   * Ends the session and hands the app back in a known state: running, with the debugger off and its
+   * breakpoints removed, rather than however the runtime treats a session whose client went away.
+   */
+  close(): Promise<void> {
+    this.released ??= this.release();
+    return this.released;
+  }
+
+  private async release(): Promise<void> {
+    this.closed = true;
+    this.stopHostScreencast();
+    const channel = this.channel;
+    if (!channel) return;
+    await Promise.all([
+      this.requestApp('Debugger.resume', undefined, { timeoutMs: RELEASE_TIMEOUT_MS }),
+      this.requestApp('Debugger.disable', undefined, { timeoutMs: RELEASE_TIMEOUT_MS }),
+    ]);
+    channel.close();
   }
 
   private onFrontendMessage(raw: string): void {
@@ -322,12 +341,23 @@ export class TabSession {
     this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
   }
 
-  private requestApp(method: string, params?: unknown): Promise<CdpMessage> {
+  private requestApp(method: string, params?: unknown, options: { timeoutMs?: number } = {}): Promise<CdpMessage> {
     const channel = this.channel;
     if (!channel) return Promise.resolve({ error: { code: -32000, message: 'The app is not attached' } });
     const id = this.nextProxyRequestId++;
     return new Promise((resolve) => {
-      this.proxyRequests.set(id, resolve);
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              // Keeps the id claimed, so a late reply is dropped instead of reaching the frontend.
+              this.proxyRequests.set(id, () => {});
+              resolve({ error: { code: -32000, message: `'${method}' timed out` } });
+            }, options.timeoutMs);
+      this.proxyRequests.set(id, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
       channel.send(JSON.stringify({ id, method, ...(params === undefined ? {} : { params }) }));
     });
   }
