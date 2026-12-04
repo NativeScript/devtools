@@ -9,6 +9,8 @@ import type { Channel } from './channel.ts';
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
+/** A target that never answers `NativeScript.collectTraceEvents` must not hold up the recording. */
+const TRACE_EVENTS_TIMEOUT_MS = 2000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
 
 interface CdpMessage {
@@ -303,7 +305,7 @@ export class TabSession {
     this.profilingStarted = null;
     const response = this.channel ? await this.requestApp('Profiler.stop') : null;
     const profile = (response?.result as { profile?: { startTime: number; endTime: number } } | undefined)?.profile;
-    const events = profile
+    const events: object[] = profile
       ? [
           {
             cat: 'disabled-by-default-devtools.timeline',
@@ -318,18 +320,46 @@ export class TabSession {
           },
         ]
       : [];
+    events.push(...(await this.collectTraceEvents(profile)));
     this.send({ method: 'Tracing.dataCollected', params: { value: events } });
     this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
   }
 
-  private requestApp(method: string, params?: unknown): Promise<CdpMessage> {
+  private requestApp(method: string, params?: unknown, options: { timeoutMs?: number } = {}): Promise<CdpMessage> {
     const channel = this.channel;
     if (!channel) return Promise.resolve({ error: { code: -32000, message: 'The app is not attached' } });
     const id = this.nextProxyRequestId++;
     return new Promise((resolve) => {
-      this.proxyRequests.set(id, resolve);
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              // Keeps the id claimed, so a late reply is dropped instead of reaching the frontend.
+              this.proxyRequests.set(id, () => {});
+              resolve({ error: { code: -32000, message: `'${method}' timed out` } });
+            }, options.timeoutMs);
+      this.proxyRequests.set(id, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
       channel.send(JSON.stringify({ id, method, ...(params === undefined ? {} : { params }) }));
     });
+  }
+
+  /**
+   * Trace events the app adds to a recording, in Chrome's trace event format, timed on the CPU
+   * profile's clock. Unless the app registers a `NativeScript` domain, V8 answers the method
+   * with an error and the recording keeps only the CPU profile.
+   */
+  private async collectTraceEvents(profile: { startTime: number; endTime: number } | undefined): Promise<object[]> {
+    const response = await this.requestApp(
+      'NativeScript.collectTraceEvents',
+      profile ? { startTime: profile.startTime, endTime: profile.endTime } : undefined,
+      { timeoutMs: TRACE_EVENTS_TIMEOUT_MS },
+    );
+    const events = (response.result as { events?: unknown } | undefined)?.events;
+    if (!Array.isArray(events)) return [];
+    return events.filter((event): event is object => typeof event === 'object' && event !== null && !Array.isArray(event));
   }
 
   private reply(request: CdpMessage, body: { result: unknown } | { error: { code: number; message: string } }): void {

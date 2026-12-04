@@ -8,14 +8,29 @@ import type { ScreencastFrame } from '../src/main/screencast/frames.ts';
 import type { ScreencastStream } from '../src/main/screencast/source.ts';
 import type { TargetRegistry } from '../src/main/targets/registry.ts';
 
+/** How the app answers `NativeScript.collectTraceEvents`: with these events, a -32601 error, or never. */
+type TraceEventsAnswer = Record<string, any>[] | 'error' | 'silent';
+
 class FakeApp extends ChannelBase implements Channel {
   sent: Record<string, any>[] = [];
+  private readonly traceEvents: TraceEventsAnswer;
+  constructor(traceEvents: TraceEventsAnswer = 'error') {
+    super();
+    this.traceEvents = traceEvents;
+  }
   send(message: string): void {
     const parsed = JSON.parse(message);
     this.sent.push(parsed);
     if (parsed.method?.startsWith('Profiler.')) {
       const result = parsed.method === 'Profiler.stop' ? { profile: { nodes: [], startTime: 10, endTime: 50, samples: [], timeDeltas: [] } } : {};
       queueMicrotask(() => this.reply({ id: parsed.id, result }));
+    }
+    if (parsed.method === 'NativeScript.collectTraceEvents' && this.traceEvents !== 'silent') {
+      const answer =
+        this.traceEvents === 'error'
+          ? { error: { code: -32601, message: `'${parsed.method}' wasn't found` } }
+          : { result: { events: this.traceEvents } };
+      queueMicrotask(() => this.reply({ id: parsed.id, ...answer }));
     }
   }
   close(): void {
@@ -29,7 +44,9 @@ class FakeApp extends ChannelBase implements Channel {
   }
 }
 
-async function setup(options: { screencast?: (stopped: () => void) => ScreencastStream | null } = {}) {
+async function setup(
+  options: { screencast?: (stopped: () => void) => ScreencastStream | null; traceEvents?: TraceEventsAnswer } = {},
+) {
   const apps: FakeApp[] = [];
   let running = true;
   const registry = {
@@ -38,7 +55,7 @@ async function setup(options: { screencast?: (stopped: () => void) => Screencast
     },
     async connect() {
       if (!running) throw new Error('not running');
-      const app = new FakeApp();
+      const app = new FakeApp(options.traceEvents);
       apps.push(app);
       return { target: { appName: 'Test App' }, channel: app };
     },
@@ -71,7 +88,7 @@ async function setup(options: { screencast?: (stopped: () => void) => Screencast
     frontend.close();
     server.close();
   };
-  return { apps, next, send, close, setRunning: (value: boolean) => (running = value) };
+  return { apps, next, send, close, received, setRunning: (value: boolean) => (running = value) };
 }
 
 test('attaches the app as a page target and routes its session', async () => {
@@ -136,6 +153,7 @@ test('records Performance traces as V8 CPU profiles without leaking proxy replie
     assert.deepEqual((await next((m) => m.id === 2)).result, {});
     send({ id: 3, method: 'Tracing.end' });
     const collected = await next((m) => m.method === 'Tracing.dataCollected');
+    assert.equal(collected.params.value.length, 1);
     const [event] = collected.params.value;
     assert.equal(event.name, 'CpuProfile');
     assert.equal(event.dur, 40);
@@ -144,9 +162,60 @@ test('records Performance traces as V8 CPU profiles without leaking proxy replie
 
     assert.deepEqual(
       apps[0].sent.map((m) => m.method),
-      ['Profiler.enable', 'Profiler.setSamplingInterval', 'Profiler.start', 'Profiler.stop'],
+      ['Profiler.enable', 'Profiler.setSamplingInterval', 'Profiler.start', 'Profiler.stop', 'NativeScript.collectTraceEvents'],
     );
     assert.ok(apps[0].sent.every((m) => m.id >= 1_000_000_000));
+  } finally {
+    close();
+  }
+});
+
+test('appends the trace events the app adds after the CPU profile', async () => {
+  const marker = { cat: 'blink.user_timing', name: 'layout', ph: 'X', pid: 1, tid: 1, ts: 20, dur: 5, args: {} };
+  const { apps, next, send, close } = await setup({ traceEvents: [marker, 42, null] as Record<string, any>[] });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    await next((m) => m.method === 'Target.attachedToTarget');
+
+    send({ id: 2, method: 'Tracing.start', params: { transferMode: 'ReportEvents' } });
+    await next((m) => m.id === 2);
+    send({ id: 3, method: 'Tracing.end' });
+    const collected = await next((m) => m.method === 'Tracing.dataCollected');
+    assert.deepEqual(
+      collected.params.value.map((e: Record<string, any>) => e.name),
+      ['CpuProfile', 'layout'],
+    );
+    assert.deepEqual(collected.params.value[1], marker);
+    assert.equal((await next((m) => m.method === 'Tracing.tracingComplete')).params.dataLossOccurred, false);
+
+    const request = apps[0].sent.find((m) => m.method === 'NativeScript.collectTraceEvents');
+    assert.deepEqual(request?.params, { startTime: 10, endTime: 50 });
+    assert.ok(apps[0].sent.every((m) => m.id >= 1_000_000_000));
+  } finally {
+    close();
+  }
+});
+
+test('finishes the recording when the app never sends trace events, and drops a late reply', async () => {
+  const { apps, received, next, send, close } = await setup({ traceEvents: 'silent' });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    await next((m) => m.method === 'Target.attachedToTarget');
+
+    send({ id: 2, method: 'Tracing.start', params: { transferMode: 'ReportEvents' } });
+    await next((m) => m.id === 2);
+    send({ id: 3, method: 'Tracing.end' });
+    const collected = await next((m) => m.method === 'Tracing.dataCollected');
+    assert.deepEqual(
+      collected.params.value.map((e: Record<string, any>) => e.name),
+      ['CpuProfile'],
+    );
+    await next((m) => m.method === 'Tracing.tracingComplete');
+
+    const request = apps[0].sent.find((m) => m.method === 'NativeScript.collectTraceEvents');
+    apps[0].reply({ id: request?.id, result: { events: [{ name: 'late' }] } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(!received.some((m) => m.id === request?.id));
   } finally {
     close();
   }
