@@ -57,6 +57,8 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   let port = 0;
   const tabClients = new Map<string, number>();
+  /** By target id; a plain CDP client joins one of these instead of opening a second connection. */
+  const tabSessions = new Map<string, Set<TabSession>>();
 
   const webSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${INSPECTOR_PATH}${encodeURIComponent(targetId)}`;
   const tabWebSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${TAB_PATH}${encodeURIComponent(targetId)}`;
@@ -182,16 +184,24 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
           if (remaining > 0) tabClients.set(targetId, remaining);
           else tabClients.delete(targetId);
         });
-        new TabSession(
+        const session = new TabSession(
           frontend,
           targetId,
           registry,
           options.logTraffic ? trafficLogger(targetId) : undefined,
           nativeTargets,
         );
-      } else {
-        bridge(frontend, targetId);
+        const sessions = tabSessions.get(targetId) ?? new Set();
+        tabSessions.set(targetId, sessions.add(session));
+        frontend.on('close', () => {
+          sessions.delete(session);
+          if (sessions.size === 0) tabSessions.delete(targetId);
+        });
+        return;
       }
+      const host = [...(tabSessions.get(targetId) ?? [])].find((session) => session.attached);
+      if (host) host.join(frontend);
+      else bridge(frontend, targetId);
     });
   });
 

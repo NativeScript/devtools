@@ -10,6 +10,7 @@ import { dropRuntimeHandleRoots } from './heap-snapshot.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 import { AppStorage } from './storage.ts';
 import type { ExtraTarget, ExtraTargetProvider } from './extra-target.ts';
+import { SessionState } from './session-state.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
@@ -29,6 +30,13 @@ interface CdpMessage {
 }
 
 export type TrafficLogger = (direction: string, message: string) => void;
+
+/** A plain CDP client sharing the tab session's connection to the app (see TabSession.join). */
+interface Guest {
+  socket: WebSocket;
+  domains: Set<string>;
+  breakpoints: Set<string>;
+}
 
 /**
  * Serves a DevTools frontend running with `targetType=tab`. The proxy plays the tab and
@@ -71,6 +79,10 @@ export class TabSession {
   private attachingExtraTargets = false;
   /** Native debuggers attach only while the frontend asks for them; attaching stops the app briefly and locks out Xcode and Android Studio. */
   private nativeDebugging = process.env.NS_DEVTOOLS_NATIVE_DEBUG === '1';
+  private guests = new Set<Guest>();
+  /** Domains the frontend has enabled on the app. */
+  private frontendDomains = new Set<string>();
+  private state = new SessionState();
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
@@ -83,6 +95,7 @@ export class TabSession {
       this.closed = true;
       this.stopHostScreencast();
       this.stopNativeLogs();
+      for (const guest of this.guests) guest.socket.close(1001, 'The DevTools window closed');
       this.channel?.close();
       for (const extra of this.extraTargets.values()) extra.close();
     });
@@ -230,9 +243,116 @@ export class TabSession {
       this.reply(message, { error: { code: -32001, message: `Session with given id not found: ${message.sessionId}` } });
       return;
     }
+    const domain = message.method?.split('.')[0] ?? '';
+    if (message.method?.endsWith('.enable')) this.frontendDomains.add(domain);
+    if (message.method?.endsWith('.disable')) {
+      this.frontendDomains.delete(domain);
+      if (this.isEnabledByAnyone(domain)) {
+        this.reply(message, { result: {} });
+        return;
+      }
+      this.state.forget(domain);
+    }
     const { sessionId: _sessionId, ...forApp } = message;
     if (forApp.id !== undefined) this.pending.add(forApp.id);
     this.channel.send(JSON.stringify(forApp));
+  }
+
+  /** True while the app is attached, so a plain CDP client can share the connection. */
+  get attached(): boolean {
+    return !this.closed && this.channel !== null;
+  }
+
+  /**
+   * Shares the app's connection with a plain CDP client (`/inspector/<target>`), instead of that
+   * client opening a second one: the runtime serves only its newest client, which would starve
+   * whichever connection came first. Guests get their own request ids, events for the domains they
+   * enabled, and a replay of what V8 reported before they enabled. A domain stays enabled on the
+   * app until no one uses it. Guests leave when the app or the window goes away.
+   */
+  join(socket: WebSocket): void {
+    const guest: Guest = { socket, domains: new Set(), breakpoints: new Set() };
+    this.guests.add(guest);
+    socket.on('message', (data) => this.onGuestMessage(guest, data.toString()));
+    socket.on('close', () => this.leave(guest));
+    socket.on('error', (error) => console.log(`[proxy] ${this.targetId}: inspector client error: ${error.message}`));
+  }
+
+  private onGuestMessage(guest: Guest, raw: string): void {
+    this.log?.('inspector→app', raw);
+    let message: CdpMessage;
+    try {
+      message = JSON.parse(raw) as CdpMessage;
+    } catch {
+      return;
+    }
+    if (message.id === undefined || typeof message.method !== 'string') return;
+    const { id, method, params } = message;
+    const domain = method.split('.')[0];
+    const send = (body: object) => {
+      if (guest.socket.readyState === WebSocket.OPEN) guest.socket.send(JSON.stringify(body));
+    };
+    if (method.endsWith('.disable')) {
+      guest.domains.delete(domain);
+      if (this.isEnabledByAnyone(domain)) {
+        send({ id, result: {} });
+        return;
+      }
+      this.state.forget(domain);
+    }
+    const channel = this.channel;
+    if (!channel) {
+      send({ id, error: { code: -32000, message: 'The app is not attached' } });
+      return;
+    }
+    // Resolved synchronously from the app's message handler, so a domain the guest just enabled
+    // can't miss an event that arrives right behind the reply.
+    const appId = this.nextProxyRequestId++;
+    this.proxyRequests.set(appId, (response) => {
+      const { id: _appId, ...body } = response;
+      send({ ...body, id });
+      if (response.error) return;
+      if (method.endsWith('.enable')) {
+        guest.domains.add(domain);
+        for (const event of this.state.replay(domain)) send(event);
+      }
+      const breakpointId = (response.result as { breakpointId?: string } | undefined)?.breakpointId;
+      if (breakpointId !== undefined) guest.breakpoints.add(breakpointId);
+      if (method === 'Debugger.removeBreakpoint') guest.breakpoints.delete(String((params as { breakpointId?: string })?.breakpointId));
+    });
+    channel.send(JSON.stringify({ ...message, id: appId }));
+  }
+
+  /** Gives back what the guest held: its breakpoints, a pause on them, and domains no one else uses. */
+  private leave(guest: Guest): void {
+    if (!this.guests.delete(guest) || !this.channel) return;
+    const released = [...guest.domains].filter((domain) => !this.isEnabledByAnyone(domain));
+    if (!released.includes('Debugger') && guest.breakpoints.size > 0) {
+      const pausedOnGuest = this.state.pausedOn().some((id) => guest.breakpoints.has(id));
+      for (const breakpointId of guest.breakpoints) void this.requestApp('Debugger.removeBreakpoint', { breakpointId });
+      if (pausedOnGuest) void this.requestApp('Debugger.resume');
+    }
+    for (const domain of released) {
+      this.state.forget(domain);
+      void this.requestApp(`${domain}.disable`);
+    }
+  }
+
+  private isEnabledByAnyone(domain: string): boolean {
+    return this.frontendDomains.has(domain) || [...this.guests].some((guest) => guest.domains.has(domain));
+  }
+
+  /** Events of a domain only guests enabled would be noise to the frontend, which never asked. */
+  private dispatchEvent(message: CdpMessage, sessionId: string): void {
+    const domain = (message.method ?? '').split('.')[0];
+    this.state.observe(message as { method: string; params?: unknown });
+    const guestsWanting = [...this.guests].filter((guest) => guest.domains.has(domain) || domain === 'Inspector');
+    if (this.frontendDomains.has(domain) || !guestsWanting.some((guest) => guest.domains.has(domain))) {
+      this.send({ ...message, sessionId });
+    }
+    if (guestsWanting.length === 0) return;
+    const raw = JSON.stringify(message);
+    for (const guest of guestsWanting) if (guest.socket.readyState === WebSocket.OPEN) guest.socket.send(raw);
   }
 
   /**
@@ -391,6 +511,8 @@ export class TabSession {
   private attach(channel: Channel, title: string): void {
     const sessionId = randomUUID();
     this.channel = channel;
+    this.frontendDomains.clear();
+    this.state = new SessionState();
     this.sessionId = sessionId;
     this.generation += 1;
     const pageTargetId = `${this.targetId}#${this.generation}`;
@@ -421,7 +543,8 @@ export class TabSession {
           return;
         }
         if (this.snapshotChunks && message.id !== undefined && message.id === this.snapshotRequestId) this.flushSnapshot(sessionId);
-        this.send({ ...message, sessionId });
+        if (message.id !== undefined) this.send({ ...message, sessionId });
+        else this.dispatchEvent(message, sessionId);
       });
     });
     channel.onClose((reason) => this.detach(sessionId, pageTargetId, reason));
@@ -480,6 +603,8 @@ export class TabSession {
     this.storage = null;
     for (const resolve of this.proxyRequests.values()) resolve({ error: { code: -32000, message: `Target closed: ${reason}` } });
     this.proxyRequests.clear();
+    for (const guest of this.guests) guest.socket.close(1000, 'The app closed the inspector connection');
+    this.guests.clear();
     this.channel = null;
     this.sessionId = null;
     this.snapshotChunks = null;
