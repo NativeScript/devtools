@@ -10,6 +10,8 @@ const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
+/** A target that never answers must not leave the frontend waiting; the fallback still runs. */
+const RESOLVE_NODE_TIMEOUT_MS = 1000;
 
 interface CdpMessage {
   id?: number;
@@ -89,10 +91,17 @@ export class TabSession {
   }
 
   /**
-   * The app's DOM domain is JavaScript and can't hand out V8 object ids, but `@nativescript/core`
+   * A target that can mint remote objects for its nodes (e.g. a hub that synthesizes DOM) answers
+   * itself. `@nativescript/core`'s DOM domain is JavaScript and answers with no object, but it
    * publishes a lookup that `Runtime.evaluate` can turn into a remote object.
    */
   private async resolveNode(message: CdpMessage): Promise<void> {
+    const forwarded = await this.requestApp('DOM.resolveNode', message.params, { timeoutMs: RESOLVE_NODE_TIMEOUT_MS });
+    const object = (forwarded.result as { object?: { objectId?: string } } | undefined)?.object;
+    if (object?.objectId) {
+      this.reply(message, { result: { object } });
+      return;
+    }
     const params = (message.params ?? {}) as { nodeId?: number; backendNodeId?: number; objectGroup?: string };
     const nodeId = Number(params.nodeId ?? params.backendNodeId);
     const response = await this.requestApp('Runtime.evaluate', {
@@ -322,12 +331,23 @@ export class TabSession {
     this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
   }
 
-  private requestApp(method: string, params?: unknown): Promise<CdpMessage> {
+  private requestApp(method: string, params?: unknown, options: { timeoutMs?: number } = {}): Promise<CdpMessage> {
     const channel = this.channel;
     if (!channel) return Promise.resolve({ error: { code: -32000, message: 'The app is not attached' } });
     const id = this.nextProxyRequestId++;
     return new Promise((resolve) => {
-      this.proxyRequests.set(id, resolve);
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              // Keeps the id claimed, so a late reply is dropped instead of reaching the frontend.
+              this.proxyRequests.set(id, () => {});
+              resolve({ error: { code: -32000, message: `'${method}' timed out` } });
+            }, options.timeoutMs);
+      this.proxyRequests.set(id, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
       channel.send(JSON.stringify({ id, method, ...(params === undefined ? {} : { params }) }));
     });
   }

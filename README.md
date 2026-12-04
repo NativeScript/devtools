@@ -172,9 +172,11 @@ if (__DEV__) require('./ns-angular-devtools-backend.js');
 
 ### Node references
 
-The app's `DOM` domain is JavaScript, so it can't mint V8 object ids. The proxy answers
-`DOM.resolveNode` by evaluating core's `__inspector.getViewById`, which makes *Store as global
-variable* and friends work. Core handles `$0` itself.
+The app's `DOM` domain is JavaScript, so it can't mint V8 object ids. The proxy forwards
+`DOM.resolveNode` to the target first, and uses the answer when it carries an object. Otherwise, or
+after a second without an answer, it evaluates core's `__inspector.getViewById`, which makes
+*Store as global variable* and friends work. Core handles `$0` itself. A target that synthesizes
+its own DOM, such as a hub in front of the app, can answer with objects for its own nodes.
 
 ### Layout inspection
 

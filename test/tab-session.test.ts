@@ -71,7 +71,7 @@ async function setup(options: { screencast?: (stopped: () => void) => Screencast
     frontend.close();
     server.close();
   };
-  return { apps, next, send, close, setRunning: (value: boolean) => (running = value) };
+  return { apps, next, send, close, received, setRunning: (value: boolean) => (running = value) };
 }
 
 test('attaches the app as a page target and routes its session', async () => {
@@ -197,7 +197,7 @@ test('leaves screencasts to the app when the target has no host capture', async 
   }
 });
 
-test('answers DOM.resolveNode with the remote object core looks up', async () => {
+test('answers DOM.resolveNode from the target when it returns an object', async () => {
   const { apps, next, send, close } = await setup();
   try {
     send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
@@ -205,7 +205,30 @@ test('answers DOM.resolveNode with the remote object core looks up', async () =>
 
     send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 7, objectGroup: 'elements' }, sessionId });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    const [evaluate] = apps[0].sent;
+    const [forwarded] = apps[0].sent;
+    assert.equal(forwarded.method, 'DOM.resolveNode');
+    assert.deepEqual(forwarded.params, { nodeId: 7, objectGroup: 'elements' });
+    assert.ok(forwarded.id >= 1_000_000_000);
+    apps[0].reply({ id: forwarded.id, result: { object: { type: 'object', className: 'HStack', objectId: '9.1.1' } } });
+    assert.deepEqual((await next((m) => m.id === 2)).result, { object: { type: 'object', className: 'HStack', objectId: '9.1.1' } });
+    assert.equal(apps[0].sent.length, 1);
+  } finally {
+    close();
+  }
+});
+
+test('falls back to core\'s view lookup when the target has no object for the node', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    // Core's DOM domain answers resolveNode with an empty result.
+    send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 7, objectGroup: 'elements' }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    apps[0].reply({ id: apps[0].sent[0].id, result: {} });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const evaluate = apps[0].sent[1];
     assert.equal(evaluate.method, 'Runtime.evaluate');
     assert.match(evaluate.params.expression, /getViewById\?\.\(7\)$/);
     assert.equal(evaluate.params.objectGroup, 'elements');
@@ -214,8 +237,32 @@ test('answers DOM.resolveNode with the remote object core looks up', async () =>
 
     send({ id: 3, method: 'DOM.resolveNode', params: { backendNodeId: 8 }, sessionId });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    apps[0].reply({ id: apps[0].sent[1].id, result: { result: { type: 'undefined' } } });
+    apps[0].reply({ id: apps[0].sent[2].id, error: { code: -32601, message: "'DOM.resolveNode' wasn't found" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.match(apps[0].sent[3].params.expression, /getViewById\?\.\(8\)$/);
+    apps[0].reply({ id: apps[0].sent[3].id, result: { result: { type: 'undefined' } } });
     assert.ok((await next((m) => m.id === 3)).error);
+  } finally {
+    close();
+  }
+});
+
+test('falls back when the target does not answer DOM.resolveNode, and drops its late reply', async () => {
+  const { apps, next, send, close, received } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 7 }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const [forwarded, evaluate] = apps[0].sent;
+    assert.equal(evaluate.method, 'Runtime.evaluate');
+    apps[0].reply({ id: evaluate.id, result: { result: { type: 'object', objectId: '1.1.1' } } });
+    assert.equal((await next((m) => m.id === 2)).result.object.objectId, '1.1.1');
+
+    apps[0].reply({ id: forwarded.id, result: { object: { type: 'object', objectId: 'late' } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(!received.some((m) => m.id === forwarded.id || m.result?.object?.objectId === 'late'));
   } finally {
     close();
   }
