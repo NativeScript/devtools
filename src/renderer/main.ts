@@ -87,9 +87,11 @@ function renderTarget(target: Target): HTMLLIElement {
   const state =
     target.platform === 'manual'
       ? ''
-      : target.inspectorListening
-        ? 'Inspector listening'
-        : 'Inspector starts on connect';
+      : target.via
+        ? `Through ${target.via}`
+        : target.inspectorListening
+          ? 'Inspector listening'
+          : 'Inspector starts on connect';
   const item = element(
     'li',
     {},

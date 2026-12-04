@@ -10,6 +10,8 @@ export interface Target {
   appName: string;
   /** False when the app is running but its inspector server has not been started yet. */
   inspectorListening: boolean;
+  /** Who connections are routed through, when an external process registered an endpoint for the app. */
+  via?: string;
 }
 
 export type ManualConnectionKind = 'websocket' | 'ios-socket';
