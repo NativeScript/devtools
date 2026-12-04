@@ -287,6 +287,17 @@ The proxy answers `Tracing.start`/`end` itself by recording a V8 CPU profile on 
 loads a recording that is only a CPU profile the way it loads an imported `.cpuprofile`, so the
 result is a JavaScript flame chart.
 
+The app can add its own trace events to a recording. At `Tracing.end`, after stopping the profile,
+the proxy sends the app `NativeScript.collectTraceEvents`:
+- params: `{ startTime, endTime }`, the CPU profile's times in microseconds (omitted when no
+  profile was recorded). The app may treat `endTime` as "now" to align its clock;
+- answer: `{ events }` in Chrome's trace event format, appended after the `CpuProfile` event
+  as-is. Use `pid: 1, tid: 1` like that event;
+- an error, a malformed answer, or no answer within 2 s leaves the recording as just the profile.
+  Without a `NativeScript` domain handler in the app, V8 answers with an error at once.
+
+Whether the frontend draws the extra events depends on the frontend.
+
 ### Native logs
 
 The Console also shows the app process's native log as `Log` entries (source `other`), next to its
