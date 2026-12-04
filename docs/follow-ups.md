@@ -53,7 +53,8 @@ From the 2021 placeholder README:
   - Rotation: the framebuffer stays portrait, so landscape apps stream sideways. Fix with an
     orientation field or upright frames, via CoreDevice display state.
   - It's verified only on Xcode 26.3, being private CoreSimulator API.
-  - It searches only the default device set.
+  - It searches only the default device set, so simulators found through
+    `NS_DEVTOOLS_SIM_DEVICE_SETS` have no host-side screencast.
 - **Smoother screencast:** decode H.264 into a `<video>` in the fork instead of painting JPEG frames
   on a canvas.
 

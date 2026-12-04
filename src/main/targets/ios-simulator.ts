@@ -16,6 +16,8 @@ interface Simulator {
   udid: string;
   name: string;
   osVersion: string;
+  /** The `simctl --set` device set; undefined for Xcode's default set. */
+  deviceSet?: string;
 }
 
 interface RunningApp {
@@ -28,19 +30,27 @@ export class IosSimulatorProvider implements TargetProvider {
   readonly platform = 'ios-simulator' as const;
   private bundleNames = new Map<string, string>();
   private readonly simCaptureBinary: string | null;
+  private readonly deviceSets: string[];
+  private simulators = new Map<string, Simulator>();
 
-  /** `simCaptureBinary`: the native/sim-capture helper, for host-side screencasts. */
-  constructor(options: { simCaptureBinary?: string | null } = {}) {
+  /**
+   * `simCaptureBinary`: the native/sim-capture helper, for host-side screencasts.
+   * `deviceSets`: `simctl --set` device set paths searched besides Xcode's default set.
+   */
+  constructor(options: { simCaptureBinary?: string | null; deviceSets?: string[] } = {}) {
     this.simCaptureBinary = options.simCaptureBinary ?? null;
+    this.deviceSets = [...new Set(options.deviceSets ?? [])];
   }
 
   startScreencast(target: Target, options: ScreencastOptions): ScreencastStream | null {
+    // sim-capture finds simulators only in the default device set.
+    if (this.simulators.get(target.deviceId)?.deviceSet !== undefined) return null;
     return this.simCaptureBinary ? startSimulatorScreencast(this.simCaptureBinary, target.deviceId, options) : null;
   }
 
   async list(): Promise<Target[]> {
     if (process.platform !== 'darwin') return [];
-    const simulators = await bootedSimulators().catch(() => []);
+    const simulators = await this.bootedSimulators().catch(() => []);
     const apps = (await Promise.all(simulators.map((sim) => runningApps(sim).catch(() => [])))).flat();
     if (apps.length === 0) return [];
 
@@ -65,14 +75,14 @@ export class IosSimulatorProvider implements TargetProvider {
   }
 
   async connect(target: Target): Promise<Channel> {
-    const simulator = (await bootedSimulators()).find((sim) => sim.udid === target.deviceId);
+    const simulator = (await this.bootedSimulators()).find((sim) => sim.udid === target.deviceId);
     if (!simulator) throw new Error(`Simulator ${target.deviceName} is not booted`);
     const app = (await runningApps(simulator)).find((candidate) => candidate.bundleId === target.appId);
     if (!app) throw new Error(`${target.appId} is not running on ${target.deviceName}`);
 
     let port = (await inspectorPorts([app.pid])).get(app.pid);
     if (port === undefined) {
-      await run('xcrun', ['simctl', 'spawn', simulator.udid, 'notifyutil', '-p', `${app.bundleId}:NativeScript.Debug.AttachRequest`]);
+      await run('xcrun', simctl(simulator, 'spawn', simulator.udid, 'notifyutil', '-p', `${app.bundleId}:NativeScript.Debug.AttachRequest`));
       for (let attempt = 0; attempt < 25 && port === undefined; attempt++) {
         await delay(200);
         port = (await inspectorPorts([app.pid])).get(app.pid);
@@ -82,6 +92,18 @@ export class IosSimulatorProvider implements TargetProvider {
       throw new Error(`${target.appId} did not open an inspector socket; is it a debug build?`);
     }
     return connectIosSocketChannel('127.0.0.1', port);
+  }
+
+  /** Udids are unique across device sets, so a simulator seen in two sets is listed once. */
+  private async bootedSimulators(): Promise<Simulator[]> {
+    const lists = await Promise.all([
+      bootedSimulatorsIn(undefined),
+      ...this.deviceSets.map((deviceSet) => bootedSimulatorsIn(deviceSet).catch(() => [])),
+    ]);
+    const simulators = new Map<string, Simulator>();
+    for (const simulator of lists.flat()) if (!simulators.has(simulator.udid)) simulators.set(simulator.udid, simulator);
+    this.simulators = simulators;
+    return [...simulators.values()];
   }
 
   private async bundleName(appPath: string, fallback: string): Promise<string> {
@@ -109,22 +131,26 @@ function isNativeScriptBundle(appPath: string): boolean {
   return existsSync(path.join(appPath, 'Frameworks', 'NativeScript.framework'));
 }
 
-async function bootedSimulators(): Promise<Simulator[]> {
-  const { stdout } = await run('xcrun', ['simctl', 'list', 'devices', 'booted', '-j']);
+function simctl(simulator: { deviceSet?: string }, ...args: string[]): string[] {
+  return simulator.deviceSet === undefined ? ['simctl', ...args] : ['simctl', '--set', simulator.deviceSet, ...args];
+}
+
+async function bootedSimulatorsIn(deviceSet: string | undefined): Promise<Simulator[]> {
+  const { stdout } = await run('xcrun', simctl({ deviceSet }, 'list', 'devices', 'booted', '-j'));
   const parsed = JSON.parse(stdout) as { devices: Record<string, { udid: string; name: string; state: string }[]> };
   const simulators: Simulator[] = [];
   for (const [runtime, devices] of Object.entries(parsed.devices)) {
     const osVersion = runtime.match(/iOS-([\d-]+)$/)?.[1]?.replaceAll('-', '.');
     if (!osVersion) continue;
     for (const device of devices) {
-      if (device.state === 'Booted') simulators.push({ udid: device.udid, name: device.name, osVersion });
+      if (device.state === 'Booted') simulators.push({ udid: device.udid, name: device.name, osVersion, deviceSet });
     }
   }
   return simulators;
 }
 
 async function runningApps(simulator: Simulator): Promise<RunningApp[]> {
-  const { stdout } = await run('xcrun', ['simctl', 'spawn', simulator.udid, 'launchctl', 'list']);
+  const { stdout } = await run('xcrun', simctl(simulator, 'spawn', simulator.udid, 'launchctl', 'list'));
   const apps: RunningApp[] = [];
   for (const line of stdout.split('\n')) {
     const [pidField, , label] = line.split('\t');

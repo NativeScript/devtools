@@ -35,7 +35,13 @@ if (!app.requestSingleInstanceLock()) {
 async function main(): Promise<void> {
   const manual = new ManualProvider();
   const registry = new TargetRegistry([
-    new IosSimulatorProvider({ simCaptureBinary: simCaptureBinary(app.getAppPath()) }),
+    new IosSimulatorProvider({
+      simCaptureBinary: simCaptureBinary(app.getAppPath()),
+      deviceSets: (process.env.NS_DEVTOOLS_SIM_DEVICE_SETS ?? '')
+        .split(path.delimiter)
+        .filter(Boolean)
+        .map((deviceSet) => path.resolve(deviceSet)),
+    }),
     new AndroidProvider(),
     manual,
   ]);
