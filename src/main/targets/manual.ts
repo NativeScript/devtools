@@ -1,18 +1,14 @@
 import type { ManualConnectionRequest, Target } from '../../shared/types.ts';
-import { connectWebSocketChannel, type Channel } from '../proxy/channel.ts';
-import { connectIosSocketChannel } from '../proxy/ios-socket.ts';
+import type { Channel } from '../proxy/channel.ts';
+import { connectEndpoint, describeEndpoint, type Endpoint } from '../proxy/endpoint.ts';
 import type { TargetProvider } from './provider.ts';
-
-export type ManualEndpoint =
-  | { kind: 'websocket'; url: string }
-  | { kind: 'ios-socket'; host: string; port: number };
 
 /**
  * Accepts what people typically paste: a ws:// or wss:// URL, a DevTools frontend URL
  * carrying a `ws=`/`wss=` parameter, or host:port. For a WebSocket, a bare host:port is
  * resolved through that host's /json/list when it has one.
  */
-export async function resolveManualEndpoint(request: ManualConnectionRequest): Promise<ManualEndpoint> {
+export async function resolveManualEndpoint(request: ManualConnectionRequest): Promise<Endpoint> {
   const input = request.input.trim();
   if (!input) throw new Error('Enter a URL or host:port');
 
@@ -60,10 +56,10 @@ async function firstListedWebSocket(host: string, port: number): Promise<string 
 
 export class ManualProvider implements TargetProvider {
   readonly platform = 'manual' as const;
-  private endpoints = new Map<string, { target: Target; endpoint: ManualEndpoint }>();
+  private endpoints = new Map<string, { target: Target; endpoint: Endpoint }>();
 
-  add(endpoint: ManualEndpoint): Target {
-    const address = endpoint.kind === 'websocket' ? endpoint.url : `${formatHost(endpoint.host)}:${endpoint.port}`;
+  add(endpoint: Endpoint): Target {
+    const address = describeEndpoint(endpoint);
     const id = `manual:${endpoint.kind}:${address}`;
     const existing = this.endpoints.get(id);
     if (existing) return existing.target;
@@ -87,9 +83,6 @@ export class ManualProvider implements TargetProvider {
   async connect(target: Target): Promise<Channel> {
     const entry = this.endpoints.get(target.id);
     if (!entry) throw new Error(`Unknown manual target ${target.id}`);
-    const { endpoint } = entry;
-    return endpoint.kind === 'websocket'
-      ? connectWebSocketChannel(endpoint.url)
-      : connectIosSocketChannel(endpoint.host, endpoint.port);
+    return connectEndpoint(entry.endpoint);
   }
 }

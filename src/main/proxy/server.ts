@@ -4,7 +4,9 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { ManualConnectionRequest, Target } from '../../shared/types.ts';
 import { devtoolsFrontendUrl } from '../frontend.ts';
 import type { LauncherActions } from '../shell.ts';
-import type { TargetRegistry } from '../targets/registry.ts';
+import { resolveManualEndpoint } from '../targets/manual.ts';
+import type { EndpointOverride, TargetRegistry } from '../targets/registry.ts';
+import { describeEndpoint, type Endpoint } from './endpoint.ts';
 import { serveStaticFile } from './static-files.ts';
 import { TabSession } from './tab-session.ts';
 import { nativeTargets } from '../native-debug/native-targets.ts';
@@ -16,7 +18,12 @@ const TAB_PATH = '/tab/';
 const FRONTEND_PATH = '/frontend/';
 const LAUNCHER_PATH = '/launcher/';
 const MAX_API_BODY_BYTES = 64 * 1024;
+/** Where external processes register the endpoint to dial for an app (see TargetRegistry.connect). */
+const ENDPOINTS_PATH = '/endpoints';
+const MAX_REGISTRATION_BYTES = 16 * 1024;
+const MAX_DISCARDED_BYTES = 1024 * 1024;
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1']);
 /**
  * Besides these and our own origin (the frontend we serve), anything could be a web page in the
  * user's browser trying to drive an app's inspector.
@@ -77,7 +84,13 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       url: '',
       webSocketDebuggerUrl: ws,
       devtoolsFrontendUrl: frontendUrl(target.id),
-      nativescript: { platform: target.platform, deviceId: target.deviceId, deviceName: target.deviceName, appId: target.appId },
+      nativescript: {
+        platform: target.platform,
+        deviceId: target.deviceId,
+        deviceName: target.deviceName,
+        appId: target.appId,
+        ...(target.via ? { via: target.via } : {}),
+      },
     };
   };
 
@@ -99,6 +112,10 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify(body, null, 2));
     };
+    if (path === ENDPOINTS_PATH) {
+      await handleEndpoints(request, response);
+      return;
+    }
     if (path === '/json' || path === '/json/list') {
       json((await registry.refresh()).map(describe));
     } else if (path === '/json/version') {
@@ -162,6 +179,65 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       reply(400, { error: error instanceof Error ? error.message : String(error) });
     }
     return true;
+  };
+
+  /**
+   * GET lists, PUT registers (JSON body), DELETE ?deviceId=…&appId=… unregisters. PUT and DELETE
+   * are never simple cross-origin requests, so a web page can't send them without a preflight,
+   * which this server doesn't answer; the Origin check also covers browsers that skip it.
+   */
+  const handleEndpoints = async (request: http.IncomingMessage, response: http.ServerResponse) => {
+    const send = (status: number, body?: unknown) => {
+      if (body === undefined) {
+        response.writeHead(status).end();
+        return;
+      }
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify(body, null, 2));
+    };
+    if (!isAllowedOrigin(request.headers.origin)) {
+      send(403);
+      return;
+    }
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    switch (request.method) {
+      case 'GET':
+        send(200, registry.endpoints().map(describeOverride));
+        return;
+      case 'PUT': {
+        if (!/^application\/json\b/.test(request.headers['content-type'] ?? '')) {
+          send(415, { error: 'Expected Content-Type: application/json' });
+          return;
+        }
+        let body: string;
+        try {
+          body = await readBody(request);
+        } catch (error) {
+          send(413, { error: (error as Error).message });
+          return;
+        }
+        try {
+          const override = await parseRegistration(body, port);
+          registry.setEndpoint(override);
+          send(200, describeOverride(override));
+        } catch (error) {
+          send(400, { error: (error as Error).message });
+        }
+        return;
+      }
+      case 'DELETE': {
+        const deviceId = url.searchParams.get('deviceId');
+        const appId = url.searchParams.get('appId');
+        if (!deviceId || !appId) {
+          send(400, { error: 'Expected deviceId and appId query parameters' });
+          return;
+        }
+        send(registry.removeEndpoint(deviceId, appId) ? 204 : 404);
+        return;
+      }
+      default:
+        response.writeHead(405, { Allow: 'GET, PUT, DELETE' }).end();
+    }
   };
 
   server.on('clientError', (_error, socket) => socket.destroy());
@@ -270,6 +346,79 @@ function readJson(request: http.IncomingMessage): Promise<unknown> {
     });
     request.on('error', reject);
   });
+}
+
+/**
+ * Rejects once the body passes MAX_REGISTRATION_BYTES. The rest is read and dropped rather than left
+ * unread, since closing a socket with unread data resets it and the client loses the error response;
+ * past MAX_DISCARDED_BYTES the connection is cut anyway.
+ */
+function readBody(request: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    let discarded = -1;
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => {
+      if (discarded < 0 && body.length + chunk.length <= MAX_REGISTRATION_BYTES) {
+        body += chunk;
+        return;
+      }
+      if (discarded < 0) {
+        discarded = 0;
+        reject(new Error(`Body larger than ${MAX_REGISTRATION_BYTES} bytes`));
+      }
+      discarded += chunk.length;
+      if (discarded > MAX_DISCARDED_BYTES) request.destroy();
+    });
+    request.on('end', () => resolve(body));
+    request.on('error', reject);
+  });
+}
+
+/**
+ * `{ deviceId, appId, url, kind?, owner? }`. `kind` is `websocket` (the default, a ws:// URL) or
+ * `ios-socket` (`host:port` of a server speaking the NativeScript iOS runtime's framing).
+ * The endpoint must be on this machine: DevTools sessions, with the app's sources and the power to
+ * evaluate in it, are relayed there. It must not be this proxy, which would dial itself in a loop.
+ */
+async function parseRegistration(body: string, proxyPort: number): Promise<EndpointOverride> {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    throw new Error('Body is not JSON');
+  }
+  const { deviceId, appId, url, kind = 'websocket', owner } = parsed ?? {};
+  if (typeof deviceId !== 'string' || !deviceId || typeof appId !== 'string' || !appId) {
+    throw new Error('Expected deviceId and appId strings');
+  }
+  if (typeof url !== 'string' || !url) throw new Error('Expected a url string');
+  if (owner !== undefined && (typeof owner !== 'string' || owner.length > 100)) throw new Error('Expected owner to be a short string');
+  if (kind !== 'websocket' && kind !== 'ios-socket') throw new Error(`Unknown kind ${String(kind)}`);
+  if (kind === 'websocket' && !/^wss?:\/\//.test(url)) throw new Error('Expected a ws:// or wss:// url');
+
+  // Taken as given: a tool's own URL may carry a `ws=` parameter, which manual connections unwrap.
+  const endpoint: Endpoint =
+    kind === 'websocket' ? { kind, url: new URL(url).toString() } : await resolveManualEndpoint({ kind, input: url });
+  const address =
+    endpoint.kind === 'websocket'
+      ? new URL(endpoint.url)
+      : { hostname: endpoint.host, port: String(endpoint.port), protocol: 'tcp:' };
+  const hostname = address.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(address.port || (address.protocol === 'wss:' ? 443 : 80));
+  if (!LOOPBACK_HOSTNAMES.has(hostname)) throw new Error('The endpoint must be on this machine (127.0.0.1, localhost or ::1)');
+  if (port === proxyPort) throw new Error('The endpoint must not be this proxy');
+  return { deviceId, appId, endpoint, ...(owner ? { owner } : {}) };
+}
+
+function describeOverride(override: EndpointOverride) {
+  return {
+    deviceId: override.deviceId,
+    appId: override.appId,
+    kind: override.endpoint.kind,
+    url: describeEndpoint(override.endpoint),
+    ...(override.owner ? { owner: override.owner } : {}),
+  };
 }
 
 function isLocalHost(hostHeader: string | undefined): boolean {

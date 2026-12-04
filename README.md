@@ -196,6 +196,7 @@ launcher window ──IPC (Electron) or /api/ (browser mode)──▶ main proce
                               /json/list            Chrome-compatible discovery
                               /tab/<target>         what our DevTools windows use (survives app restarts)
                               /inspector/<target>   plain CDP passthrough, for other clients
+                              /endpoints            where external tools route an app through themselves
 DevTools window (devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:9339/tab/<target>&targetType=tab)
 ```
 
@@ -271,6 +272,32 @@ between it and CDP (`java-target.ts`). TabSession only routes the extra session'
   detached. Closing the window disposes the JDWP connection. ART also resumes the suspended threads
   if the socket just drops.
 - Java expressions in the Console and Watch aren't evaluated.
+
+### Routing an app through another endpoint
+
+An app's runtime serves one inspector client at a time, so a tool that must hold that connection,
+such as a session hub, a CLI or a test runner, can register itself as the app's endpoint. The proxy
+then dials that endpoint instead of the app. The target keeps its id, its place in the launcher and
+its host-side screencast, and the launcher shows *Through <owner>*.
+
+```sh
+curl -X PUT http://127.0.0.1:9339/endpoints -H 'Content-Type: application/json' \
+  -d '{"deviceId":"<udid or adb serial>","appId":"<bundle id>","url":"ws://127.0.0.1:9460/app","owner":"my-hub"}'
+curl -X DELETE 'http://127.0.0.1:9339/endpoints?deviceId=<udid or adb serial>&appId=<bundle id>'
+curl http://127.0.0.1:9339/endpoints
+```
+
+- `url` is a `ws://` URL. With `"kind": "ios-socket"` it is the `host:port` of a server speaking
+  the iOS runtime's framing.
+- The endpoint must be on this machine and must not be the proxy itself. Requests from web pages
+  (an `Origin` header other than DevTools') are refused.
+- Registrations last until they are removed or the shell quits. Open windows keep their connection.
+  They switch to the endpoint the next time they connect, e.g. when the tool takes the app's
+  inspector connection over.
+- If nothing listens on the endpoint, the proxy connects to the app directly, so a tool that exits
+  without unregistering doesn't lock the app out. The proxy can't tell that case from a tool that
+  still holds the app while its listener is down (restarting it, say): the direct connection then
+  takes the app from the tool. A tool should keep its listener up for as long as it holds the app.
 
 ### Manual connections
 
