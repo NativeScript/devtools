@@ -83,7 +83,7 @@ launcher window ──IPC──▶ main process
                          └─ proxy  http://127.0.0.1:9339
                               /json/list            Chrome-compatible discovery
                               /tab/<target>         what our DevTools windows use (survives app restarts)
-                              /inspector/<target>   plain CDP passthrough, for other clients
+                              /inspector/<target>   plain CDP for other clients; shares an open window's connection
 DevTools window (devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:9339/tab/<target>&targetType=tab)
 ```
 
@@ -103,6 +103,21 @@ window reload:
   - attaches the new process as a fresh page target.
 - DevTools handles this like a cross-process navigation in Chrome. The window stays open,
   breakpoints are re-applied to the new process, and the Console clears unless *Preserve log* is on.
+
+### Other clients next to a window
+
+An app's runtime serves only its newest inspector client, so a second connection silences the
+first. While a DevTools window holds the app, a client on `/inspector/<target>` (a script, an agent,
+`chrome://inspect`) therefore joins the window's connection instead of opening its own:
+- Each client keeps its own request ids.
+- Events go to the clients that enabled their domain.
+- A client that enables `Runtime` or `Debugger` late gets the contexts, parsed scripts and current
+  pause replayed.
+- A domain stays enabled on the app until its last client disables it.
+- A client that leaves takes its breakpoints along and resumes a pause on them.
+- Joined clients are closed when the app or the window goes away.
+
+With no window open, `/inspector/<target>` is a plain passthrough as before.
 
 ### iOS simulator
 
