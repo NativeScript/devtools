@@ -1,6 +1,7 @@
 import type { Target } from '../../shared/types.ts';
 import type { Channel } from '../proxy/channel.ts';
 import type { ScreencastOptions, ScreencastStream } from '../screencast/source.ts';
+import { nativeLogsEnabled, type NativeLogStream } from './native-logs.ts';
 import type { TargetProvider } from './provider.ts';
 
 export class TargetRegistry {
@@ -50,6 +51,14 @@ export class TargetRegistry {
     if (!target) return null;
     const provider = this.providers.find((candidate) => candidate.platform === target.platform);
     return provider?.startScreencast?.(target, options) ?? null;
+  }
+
+  async logs(id: string): Promise<NativeLogStream | null> {
+    if (!nativeLogsEnabled()) return null;
+    const target = await this.get(id);
+    if (!target) return null;
+    const provider = this.providers.find((candidate) => candidate.platform === target.platform);
+    return (await provider?.logs?.(target)) ?? null;
   }
 
   async dispose(): Promise<void> {

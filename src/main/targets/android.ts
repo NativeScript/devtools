@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Target } from '../../shared/types.ts';
 import { connectWebSocketChannel, type Channel } from '../proxy/channel.ts';
 import { run } from '../exec.ts';
+import { parseLogcatLine } from './logcat.ts';
+import { spawnLogStream, type NativeLogStream } from './native-logs.ts';
 import type { TargetProvider } from './provider.ts';
 
 /**
@@ -55,6 +57,16 @@ export class AndroidProvider implements TargetProvider {
     }
     const port = (await existingForward(adb, target.deviceId, socketName)) ?? (await this.forward(adb, target, socketName));
     return connectWebSocketChannel(`ws://127.0.0.1:${port}`);
+  }
+
+  /** Replays what the process has logged since it started, then follows it. */
+  async logs(target: Target): Promise<NativeLogStream | null> {
+    const adb = this.adb();
+    if (!adb) return null;
+    const { stdout } = await run(adb, ['-s', target.deviceId, 'shell', 'pidof', target.appId]).catch(() => ({ stdout: '' }));
+    const pid = Number(stdout.trim().split(/\s+/)[0]);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    return spawnLogStream(adb, ['-s', target.deviceId, 'logcat', `--pid=${pid}`, '-v', 'epoch'], parseLogcatLine, target.id);
   }
 
   async dispose(): Promise<void> {
