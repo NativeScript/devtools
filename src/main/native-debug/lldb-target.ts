@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { access, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { run } from '../exec.ts';
 import type { ExtraTarget, ExtraTargetProvider } from '../proxy/extra-target.ts';
@@ -22,6 +22,24 @@ const DISASSEMBLY_CONTEXT = 24;
 /** Where NativeScript's CI checks out the iOS runtime; its dSYM records source paths under it. */
 const RUNTIME_CI_ROOT = '/Users/runner/work/ios/ios';
 const DSYM_SEARCH_DEPTH = 4;
+const NATIVE_SOURCE = /\.(swift|m|mm|c|cc|cpp|cxx|h|hh|hpp)$/i;
+/** Frameworks in the app bundle that belong to NativeScript rather than to the app. */
+const RUNTIME_FRAMEWORKS = ['NativeScript.framework', 'TKLiveSync.framework'];
+/** Compile units outside the app's sources: SDKs, toolchains, and files the CLI or Xcode generate into the build. */
+const NOT_APP_SOURCE = /^\/(System|usr\/(lib|include))\/|^\/Applications\/Xcode|\.sdk\/|\/Library\/Developer\/|\/DerivedSources\/|\/Target Support Files\/|\/platforms\/ios\/internal\//;
+const SOURCES_MARKER = 'ns-devtools-sources:';
+/**
+ * Prints the source file of every compile unit in the app's own modules: the executable and the
+ * frameworks in its bundle. Run through the `script` command because DAP has no request for it.
+ */
+const LIST_SOURCES_SCRIPT = [
+  'import json',
+  'target = lldb.debugger.GetSelectedTarget()',
+  `skip = ${JSON.stringify(RUNTIME_FRAMEWORKS.map((name) => `/${name}/`))}`,
+  "modules = [m for m in target.module_iter() if '.app/' in m.file.fullpath and not any(s in m.file.fullpath for s in skip)]",
+  'files = {m.GetCompileUnitAtIndex(i).file.fullpath for m in modules for i in range(m.GetNumCompileUnits())}',
+  `print(${JSON.stringify(SOURCES_MARKER)} + json.dumps(sorted(f for f in files if f)))`,
+].join('; ');
 
 /**
  * Attach arguments that give LLDB source lines for frames in prebuilt frameworks.
@@ -80,6 +98,13 @@ async function simulatorAppPid(udid: string, bundleId: string): Promise<number |
   return null;
 }
 
+interface LineBreakpoint {
+  path: string;
+  line: number;
+  dapId?: number;
+  resolved?: { scriptId: string; lineNumber: number; columnNumber: number };
+}
+
 interface Script {
   scriptId: string;
   url: string;
@@ -101,9 +126,10 @@ class LldbTarget implements ExtraTarget {
   private lastPaused: CdpMessage | null = null;
   private scripts = new Map<string, Script>();
   private scriptsById = new Map<string, Script>();
-  /** Breakpoint lines per source path; DAP replaces a file's whole set on every change. */
-  private breakpoints = new Map<string, Map<string, number>>();
-  private functionBreakpoints = new Map<string, string>();
+  /** By CDP id. DAP replaces a file's whole set on every change, so each change resends the file's lines. */
+  private lineBreakpoints = new Map<string, LineBreakpoint>();
+  private functionBreakpoints = new Map<string, { name: string; dapId?: number }>();
+  private breakpointSync: Promise<unknown> = Promise.resolve();
   private nextBreakpointId = 1;
   private queue: Promise<unknown> = Promise.resolve();
   private pauseRequested = false;
@@ -126,6 +152,7 @@ class LldbTarget implements ExtraTarget {
     const pid = await simulatorAppPid(udid, bundleId);
     if (!pid) throw new Error(`${bundleId} is not running`);
     this.pid = pid;
+    const started = Date.now();
     const { stdout } = await run('xcrun', ['-f', 'lldb-dap']);
     if (this.disposed) return;
     this.dap = new DapClient(stdout.trim());
@@ -147,7 +174,29 @@ class LldbTarget implements ExtraTarget {
     if (this.disposed) throw new Error('closed while attaching');
     const { threads } = await this.dap.call('threads');
     this.mainThreadId = threads[0]?.id ?? null;
-    console.log(`[lldb] attached to pid ${this.pid}`);
+    console.log(`[lldb] attached to pid ${this.pid} in ${Date.now() - started} ms`);
+    void this.listAppSources();
+  }
+
+  /** Announces the app's own native sources, so they can get breakpoints before anything stops in them. */
+  private async listAppSources(): Promise<void> {
+    const started = Date.now();
+    try {
+      const body = await this.dap.call('evaluate', { expression: `\`script ${LIST_SOURCES_SCRIPT}`, context: 'repl' });
+      const line = String(body.result ?? '')
+        .split('\n')
+        .find((candidate) => candidate.startsWith(SOURCES_MARKER));
+      if (!line) throw new Error(String(body.result ?? 'no output'));
+      const candidates = (JSON.parse(line.slice(SOURCES_MARKER.length)) as string[]).filter(
+        (path) => NATIVE_SOURCE.test(path) && !NOT_APP_SOURCE.test(path),
+      );
+      const existing = await Promise.all(candidates.map((path) => access(path).then(() => path, () => null)));
+      const paths = existing.filter((path): path is string => path !== null);
+      for (const path of paths) this.scriptForPath(path);
+      console.log(`[lldb] listed ${paths.length} app sources in ${Date.now() - started} ms`);
+    } catch (error) {
+      console.log(`[lldb] could not list app sources: ${(error as Error).message}`);
+    }
   }
 
   close(): void {
@@ -227,6 +276,9 @@ class LldbTarget implements ExtraTarget {
 
   private async onDapEvent(event: DapMessage): Promise<void> {
     switch (event.event) {
+      case 'breakpoint':
+        if (event.body?.reason === 'changed' || event.body?.reason === 'new') this.onDapBreakpoint(event.body.breakpoint);
+        return;
       case 'stopped':
         if (!this.pauseRequested && Date.now() < this.startupUntil && !USER_STOP_REASONS.has(event.body.reason)) {
           void this.dap.request('continue', { threadId: event.body.threadId });
@@ -235,7 +287,7 @@ class LldbTarget implements ExtraTarget {
         console.log(`[lldb] stopped: ${event.body.reason} ${event.body.description ?? ''}`);
         this.pauseRequested = false;
         this.stoppedThreadId = event.body.threadId ?? this.mainThreadId;
-        this.lastPaused = await this.pausedParams(this.stoppedThreadId!, event.body.reason);
+        this.lastPaused = await this.pausedParams(this.stoppedThreadId!, event.body.reason, this.hitBreakpoints(event.body));
         if (this.debuggerEnabled && this.lastPaused) this.emit('Debugger.paused', this.lastPaused);
         return;
       case 'continued':
@@ -251,7 +303,7 @@ class LldbTarget implements ExtraTarget {
     }
   }
 
-  private async pausedParams(threadId: number, reason: string): Promise<CdpMessage> {
+  private async pausedParams(threadId: number, reason: string, hitBreakpoints: string[]): Promise<CdpMessage> {
     const { stackFrames } = await this.dap.call('stackTrace', {
       threadId,
       levels: MAX_FRAMES,
@@ -301,7 +353,7 @@ class LldbTarget implements ExtraTarget {
       callFrames,
       reason: 'other',
       data: { lldbReason: reason },
-      hitBreakpoints: [],
+      hitBreakpoints,
     };
   }
 
@@ -311,19 +363,26 @@ class LldbTarget implements ExtraTarget {
    */
   private scriptForFrame(frame: any): Script {
     const path: string | undefined = frame.source?.path;
-    const key = path ?? `asm:${frame.instructionPointerReference}`;
-    let script = this.scripts.get(key);
-    if (!script) {
-      script = {
-        scriptId: `lldb-${this.scripts.size + 1}`,
-        url: path ? `file://${path}` : `lldb://disassembly/${encodeURIComponent(frame.name)}@${frame.instructionPointerReference}`,
-        path,
-        instructionPointer: path ? undefined : frame.instructionPointerReference,
-      };
-      this.scripts.set(key, script);
-      this.scriptsById.set(script.scriptId, script);
-      if (this.debuggerEnabled) this.emitScriptParsed(script);
-    }
+    if (path) return this.scriptForPath(path);
+    const key = `asm:${frame.instructionPointerReference}`;
+    return (
+      this.scripts.get(key) ??
+      this.addScript(key, {
+        url: `lldb://disassembly/${encodeURIComponent(frame.name)}@${frame.instructionPointerReference}`,
+        instructionPointer: frame.instructionPointerReference,
+      })
+    );
+  }
+
+  private scriptForPath(path: string): Script {
+    return this.scripts.get(path) ?? this.addScript(path, { url: `file://${path}`, path });
+  }
+
+  private addScript(key: string, fields: Omit<Script, 'scriptId'>): Script {
+    const script: Script = { scriptId: `lldb-${this.scripts.size + 1}`, ...fields };
+    this.scripts.set(key, script);
+    this.scriptsById.set(script.scriptId, script);
+    if (this.debuggerEnabled) this.emitScriptParsed(script);
     return script;
   }
 
@@ -376,20 +435,27 @@ class LldbTarget implements ExtraTarget {
   }
 
   private async setBreakpointByUrl(params: any): Promise<unknown> {
-    const url: string | undefined = params.url;
-    if (!url?.startsWith('file://')) throw new Error('Native breakpoints need a file:// URL');
-    const path = decodeURIComponent(url.slice('file://'.length));
     const breakpointId = `lldb-bp-${this.nextBreakpointId++}`;
-    const lines = this.breakpoints.get(path) ?? new Map<string, number>();
-    lines.set(breakpointId, params.lineNumber + 1);
-    this.breakpoints.set(path, lines);
-    await this.syncBreakpoints(path);
-    return { breakpointId, locations: [] };
+    const path = this.pathForUrl(params.url);
+    // The frontend sets every breakpoint on every target, so JS files arrive here too.
+    if (!path || !NATIVE_SOURCE.test(path)) return { breakpointId, locations: [] };
+    const breakpoint: LineBreakpoint = { path, line: params.lineNumber + 1 };
+    this.lineBreakpoints.set(breakpointId, breakpoint);
+    await this.syncBreakpoints(path, breakpointId);
+    return { breakpointId, locations: breakpoint.resolved ? [breakpoint.resolved] : [] };
+  }
+
+  private pathForUrl(url: string | undefined): string | null {
+    if (!url) return null;
+    for (const script of this.scripts.values()) if (script.url === url && script.path) return script.path;
+    return url.startsWith('file://') ? decodeURIComponent(url.slice('file://'.length)) : null;
   }
 
   private async removeBreakpoint(breakpointId: string): Promise<unknown> {
-    for (const [path, lines] of this.breakpoints) {
-      if (lines.delete(breakpointId)) await this.syncBreakpoints(path);
+    const breakpoint = this.lineBreakpoints.get(breakpointId);
+    if (breakpoint) {
+      this.lineBreakpoints.delete(breakpointId);
+      await this.syncBreakpoints(breakpoint.path);
     }
     if (this.functionBreakpoints.delete(breakpointId)) await this.syncFunctionBreakpoints();
     return {};
@@ -398,25 +464,71 @@ class LldbTarget implements ExtraTarget {
   /** Symbolic breakpoints, e.g. `-[UIViewController viewDidLoad]`, for callers outside the frontend. */
   async setFunctionBreakpoint(name: string): Promise<string> {
     const breakpointId = `lldb-fbp-${this.nextBreakpointId++}`;
-    this.functionBreakpoints.set(breakpointId, name);
+    this.functionBreakpoints.set(breakpointId, { name });
     await this.syncFunctionBreakpoints();
     return breakpointId;
   }
 
-  private async syncBreakpoints(path: string): Promise<void> {
-    const lines = [...(this.breakpoints.get(path)?.values() ?? [])];
-    await this.dap.call('setBreakpoints', {
-      source: { path },
-      breakpoints: lines.map((line) => ({ line })),
+  /** `added` gets its location in the reply to `setBreakpointByUrl`; the others through `breakpointResolved`. */
+  private syncBreakpoints(path: string, added?: string): Promise<void> {
+    return this.serializeSync(async () => {
+      const entries = [...this.lineBreakpoints].filter(([, breakpoint]) => breakpoint.path === path);
+      const body = await this.dap.call('setBreakpoints', {
+        source: { path },
+        breakpoints: entries.map(([, breakpoint]) => ({ line: breakpoint.line })),
+      });
+      // lldb-dap answers in request order, and gives lines that share a location the same id.
+      entries.forEach(([breakpointId, breakpoint], index) => {
+        const dapBreakpoint = body.breakpoints?.[index];
+        breakpoint.dapId = dapBreakpoint?.id;
+        if (dapBreakpoint) this.resolve(breakpointId, breakpoint, dapBreakpoint, breakpointId !== added);
+      });
     });
   }
 
-  private async syncFunctionBreakpoints(): Promise<void> {
-    await this.dap.call('setFunctionBreakpoints', {
-      breakpoints: [...this.functionBreakpoints.values()].map((name) => ({
-        name,
-      })),
+  private syncFunctionBreakpoints(): Promise<void> {
+    return this.serializeSync(async () => {
+      const entries = [...this.functionBreakpoints.values()];
+      const body = await this.dap.call('setFunctionBreakpoints', {
+        breakpoints: entries.map(({ name }) => ({ name })),
+      });
+      entries.forEach((entry, index) => (entry.dapId = body.breakpoints?.[index]?.id));
     });
+  }
+
+  private serializeSync(task: () => Promise<void>): Promise<void> {
+    const result = this.breakpointSync.then(task, task);
+    this.breakpointSync = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Breakpoints that LLDB binds or moves later, e.g. once their module loads. */
+  private onDapBreakpoint(dapBreakpoint: any): void {
+    for (const [breakpointId, breakpoint] of this.lineBreakpoints) {
+      if (breakpoint.dapId === dapBreakpoint?.id) this.resolve(breakpointId, breakpoint, dapBreakpoint, true);
+    }
+  }
+
+  private resolve(breakpointId: string, breakpoint: LineBreakpoint, dapBreakpoint: any, announce: boolean): void {
+    if (!dapBreakpoint.verified) return;
+    // A location without line info (line 0) still stops on the requested line.
+    const line = dapBreakpoint.line > 0 ? dapBreakpoint.line : breakpoint.line;
+    const location = { scriptId: this.scriptForPath(breakpoint.path).scriptId, lineNumber: line - 1, columnNumber: 0 };
+    const previous = breakpoint.resolved;
+    breakpoint.resolved = location;
+    if (announce && (previous?.lineNumber !== location.lineNumber || previous?.scriptId !== location.scriptId))
+      this.emit('Debugger.breakpointResolved', { breakpointId, location });
+  }
+
+  private hitBreakpoints(stopped: any): string[] {
+    const dapIds = new Set<number>(
+      stopped.hitBreakpointIds ?? [Number(String(stopped.description ?? '').match(/^breakpoint (\d+)\./)?.[1])].filter(Boolean),
+    );
+    if (!dapIds.size) return [];
+    const hits: string[] = [];
+    for (const [breakpointId, breakpoint] of this.lineBreakpoints) if (dapIds.has(breakpoint.dapId!)) hits.push(breakpointId);
+    for (const [breakpointId, breakpoint] of this.functionBreakpoints) if (dapIds.has(breakpoint.dapId!)) hits.push(breakpointId);
+    return hits;
   }
 
   private async evaluate(expression: string, frameId: number | undefined): Promise<unknown> {

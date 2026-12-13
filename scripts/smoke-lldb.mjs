@@ -7,7 +7,12 @@
 // Pauses the whole process through LLDB for --hold seconds, so it also shows what the JS
 // inspector does while native is stopped. --js-to-native also stops on a symbolic breakpoint
 // hit from JS (NSTemporaryDirectory) to show the mixed backtrace.
-import { mkdirSync, writeFileSync } from 'node:fs';
+//
+// --user-sources --app <project dir> checks the app's own native code, before anything else
+// stops: the test app's Swift class in App_Resources/iOS/src and its Reachability pod must be
+// listed in Sources without a stop, and a line breakpoint set from the frontend in each must hit
+// when JS calls it, with source locals.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { _electron as electron } from 'playwright-core';
@@ -20,6 +25,8 @@ const { values } = parseArgs({
     port: { type: 'string', default: '9450' },
     hold: { type: 'string', default: '20' },
     'js-to-native': { type: 'boolean', default: false },
+    'user-sources': { type: 'boolean', default: false },
+    app: { type: 'string' },
   },
 });
 if (!values.udid || !values.bundle) {
@@ -32,6 +39,96 @@ const out = path.resolve(values.out);
 mkdirSync(out, { recursive: true });
 const targetId = `ios-simulator:${udid}:${bundle}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+if (values['user-sources'] && !values.app) {
+  console.error('--user-sources needs --app <app project dir>');
+  process.exit(2);
+}
+
+/** 1-based line of the first line in `file` that contains `text`, after the line containing `after`. */
+function lineOf(file, text, after) {
+  const lines = readFileSync(file, 'utf8').split('\n');
+  const start = after ? lines.findIndex((line) => line.includes(after)) : 0;
+  const index = lines.findIndex((line, i) => i >= start && line.includes(text));
+  if (start < 0 || index < 0) throw new Error(`${text} not found in ${file}`);
+  return index + 1;
+}
+
+/** Waits until the native target lists `paths` as scripts, without pausing it. */
+async function waitForListedSources(devtools, paths) {
+  return devtools.evaluate(async (paths) => {
+    const SDK = await import('./core/sdk/sdk.js');
+    const native = SDK.TargetManager.TargetManager.instance()
+      .targets()
+      .find((t) => t.name() === 'Native (LLDB)');
+    const model = native.model(SDK.DebuggerModel.DebuggerModel);
+    const urls = () => model.scripts().map((script) => script.sourceURL);
+    for (let i = 0; i < 100 && !paths.every((path) => urls().includes(`file://${path}`)); i++) await new Promise((r) => setTimeout(r, 100));
+    return { urls: urls(), pausedSoFar: model.isPaused() };
+  }, paths);
+}
+
+/**
+ * Sets a line breakpoint the way a click in the gutter does, runs `trigger` in the JS target without
+ * waiting for it, and describes the native pause it causes.
+ */
+async function hitLineBreakpoint(devtools, file, line, trigger) {
+  return devtools.evaluate(
+    async ({ file, line, trigger }) => {
+      const SDK = await import('./core/sdk/sdk.js');
+      const UI = await import('./ui/legacy/legacy.js');
+      const Common = await import('./core/common/common.js');
+      const Workspace = await import('./models/workspace/workspace.js');
+      const Breakpoints = await import('./models/breakpoints/breakpoints.js');
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const manager = SDK.TargetManager.TargetManager.instance();
+      const native = manager.targets().find((t) => t.name() === 'Native (LLDB)');
+      const model = native.model(SDK.DebuggerModel.DebuggerModel);
+      const uiSourceCode = Workspace.Workspace.WorkspaceImpl.instance().uiSourceCodeForURL(`file://${file}`);
+      if (!uiSourceCode) return { error: `no UISourceCode for ${file}` };
+      await Common.Revealer.reveal(uiSourceCode.uiLocation(line - 1, 0));
+      const breakpoint = await Breakpoints.BreakpointManager.BreakpointManager.instance().setBreakpoint(
+        uiSourceCode, line - 1, undefined, '', true, false, 'USER_ACTION');
+      for (let i = 0; i < 50 && !breakpoint.bound(); i++) await wait(100);
+      const bound = breakpoint.bound();
+      void manager.primaryPageTarget().runtimeAgent().invoke_evaluate({ expression: `setTimeout(() => { ${trigger} }, 0); 1` });
+      for (let i = 0; i < 100 && !model.isPaused(); i++) await wait(100);
+      if (!model.isPaused()) return { bound, paused: false };
+      const details = model.debuggerPausedDetails();
+      const top = details.callFrames[0];
+      UI.Context.Context.instance().setFlavor(SDK.Target.Target, native);
+      UI.Context.Context.instance().setFlavor(SDK.DebuggerModel.CallFrame, top);
+      const { properties } = await top.scopeChain()[0].object().getAllProperties(false, false);
+      globalThis.__smokeBreakpoint = breakpoint;
+      return {
+        bound,
+        paused: true,
+        top: `${top.functionName} @ ${top.script.sourceURL}:${top.location().lineNumber + 1}`,
+        topUrl: top.script.sourceURL,
+        topLine: top.location().lineNumber + 1,
+        hitBreakpoints: details.breakpointIds,
+        locals: (properties ?? []).map((p) => `${p.name} = ${p.value?.description ?? p.value?.value}`),
+      };
+    },
+    { file, line, trigger },
+  );
+}
+
+/** Removes the breakpoint `hitLineBreakpoint` set and resumes the native target. */
+async function removeBreakpointAndResume(devtools) {
+  return devtools.evaluate(async () => {
+    const SDK = await import('./core/sdk/sdk.js');
+    const native = SDK.TargetManager.TargetManager.instance()
+      .targets()
+      .find((t) => t.name() === 'Native (LLDB)');
+    const model = native.model(SDK.DebuggerModel.DebuggerModel);
+    // The JS target can't answer while native is paused, so its half of the removal waits for the resume.
+    void globalThis.__smokeBreakpoint.remove(false);
+    await new Promise((r) => setTimeout(r, 500));
+    model.resume();
+    for (let i = 0; i < 50 && model.isPaused(); i++) await new Promise((r) => setTimeout(r, 100));
+    return !model.isPaused();
+  });
+}
 
 function check(condition, message) {
   if (!condition) throw new Error(`FAILED: ${message}`);
@@ -77,8 +174,8 @@ app.process().stdout.on('data', (chunk) => {
 });
 app.process().stderr.on('data', (chunk) => process.stderr.write(chunk));
 
-try {
-  const launcher = await app.firstWindow();
+/** Opens DevTools for the app from the launcher and waits for the native target. */
+async function openDevtools(launcher) {
   const row = launcher.locator(`li[data-target-id="${targetId}"]`);
   await row.waitFor({ timeout: 15000 });
   const [devtools] = await Promise.all([app.waitForEvent('window'), row.locator('button').click()]);
@@ -108,6 +205,110 @@ try {
     await UI.ViewManager.ViewManager.instance().showView('sources');
   });
   await sleep(1000);
+  return devtools;
+}
+
+try {
+  const launcher = await app.firstWindow();
+  let devtools = await openDevtools(launcher);
+
+  if (values['user-sources']) {
+    const swift = path.join(path.resolve(values.app), 'App_Resources/iOS/src/NSDTSwiftDemo.swift');
+    const pod = path.join(path.resolve(values.app), 'platforms/ios/Pods/Reachability/Reachability.m');
+    const listed = await waitForListedSources(devtools, [swift, pod]);
+    const fileUrls = listed.urls.filter((url) => url.startsWith('file://'));
+    console.log(`info - native sources listed:\n  ${fileUrls.join('\n  ')}`);
+    check(!listed.pausedSoFar && fileUrls.includes(`file://${swift}`), 'the Swift source is listed without a stop');
+    check(fileUrls.includes(`file://${pod}`), 'the pod source is listed without a stop');
+    check(!fileUrls.some((url) => /NativeScript\.framework|TKLiveSync|\/runner\/work\//.test(url)), 'no runtime sources are listed');
+    // Breakpoints from earlier runs are restored from the profile; start without them.
+    await devtools.evaluate(async () => {
+      const Breakpoints = await import('./models/breakpoints/breakpoints.js');
+      const manager = Breakpoints.BreakpointManager.BreakpointManager.instance();
+      for (const location of manager.allBreakpointLocations()) void location.breakpoint.remove(false);
+    });
+    // ns_app has no Page navigator, so listed files are found through Quick Open.
+    await devtools.evaluate(async () => {
+      const QuickOpen = await import('./ui/legacy/components/quick_open/quick_open.js');
+      QuickOpen.QuickOpen.QuickOpenImpl.show('');
+    });
+    await sleep(500);
+    await devtools.keyboard.type('.swift');
+    await sleep(1000);
+    await devtools.screenshot({ path: path.join(out, 'lldb-sources-listed.png') });
+    await devtools.keyboard.press('Escape');
+
+    const swiftLine = lineOf(swift, 'let next = previous + current');
+    const swiftHit = await hitLineBreakpoint(devtools, swift, swiftLine, 'NSDTSwiftDemo.fibonacci(10)');
+    console.log(`info - Swift breakpoint: ${JSON.stringify(swiftHit)}`);
+    check(swiftHit.bound, 'the Swift breakpoint resolves to a location');
+    check(swiftHit.paused && swiftHit.topUrl === `file://${swift}` && swiftHit.topLine === swiftLine, `JS stops at the Swift breakpoint (${swiftHit.top})`);
+    check(swiftHit.hitBreakpoints?.some((id) => id.startsWith('lldb-bp-')), `the pause names the breakpoint (${swiftHit.hitBreakpoints})`);
+    check(['n = 10', 'previous = 0', 'current = 1'].every((local) => swiftHit.locals.includes(local)), 'Swift locals are shown');
+    await sleep(2000);
+    await devtools.screenshot({ path: path.join(out, 'lldb-swift-breakpoint.png') });
+    check(await removeBreakpointAndResume(devtools), 'removing the Swift breakpoint and resuming works');
+
+    const podLine = lineOf(pod, 'bzero(&zeroAddress', 'reachabilityForInternetConnection');
+    const podHit = await hitLineBreakpoint(devtools, pod, podLine, 'Reachability.reachabilityForInternetConnection()');
+    console.log(`info - pod breakpoint: ${JSON.stringify(podHit)}`);
+    check(podHit.bound, 'the pod breakpoint resolves to a location');
+    check(podHit.paused && podHit.topUrl === `file://${pod}` && podHit.topLine === podLine, `JS stops at the pod breakpoint (${podHit.top})`);
+    check(podHit.hitBreakpoints?.some((id) => id.startsWith('lldb-bp-')), `the pause names the breakpoint (${podHit.hitBreakpoints})`);
+    check(podHit.locals.some((local) => local.startsWith('zeroAddress')), 'pod locals are shown');
+    await sleep(1000);
+    await devtools.screenshot({ path: path.join(out, 'lldb-pod-breakpoint.png') });
+    check(await removeBreakpointAndResume(devtools), 'removing the pod breakpoint and resuming works');
+
+    const afterNative = await evaluateJs(devtools, 'NSDTSwiftDemo.fibonacci(10) + NSDTObjCDemo.sumTo(10)', 15000);
+    check(afterNative.value === 110, `JS still calls the app's native code after the breakpoints (${JSON.stringify(afterNative)})`);
+
+    // A breakpoint left set when DevTools closes is restored by the next window once LLDB lists its file.
+    const kept = await devtools.evaluate(async ({ file, line }) => {
+      const Workspace = await import('./models/workspace/workspace.js');
+      const Breakpoints = await import('./models/breakpoints/breakpoints.js');
+      const uiSourceCode = Workspace.Workspace.WorkspaceImpl.instance().uiSourceCodeForURL(`file://${file}`);
+      const breakpoint = await Breakpoints.BreakpointManager.BreakpointManager.instance().setBreakpoint(
+        uiSourceCode, line - 1, undefined, '', true, false, 'USER_ACTION');
+      for (let i = 0; i < 50 && !breakpoint.bound(); i++) await new Promise((r) => setTimeout(r, 100));
+      return breakpoint.bound();
+    }, { file: swift, line: swiftLine });
+    check(kept, 'a Swift breakpoint to keep across DevTools windows resolves');
+    await devtools.close();
+    await sleep(3000);
+    devtools = await openDevtools(launcher);
+    const restored = await devtools.evaluate(async ({ file, line }) => {
+      const SDK = await import('./core/sdk/sdk.js');
+      const Breakpoints = await import('./models/breakpoints/breakpoints.js');
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const manager = SDK.TargetManager.TargetManager.instance();
+      const native = manager.targets().find((t) => t.name() === 'Native (LLDB)');
+      const model = native.model(SDK.DebuggerModel.DebuggerModel);
+      const breakpoints = () =>
+        Breakpoints.BreakpointManager.BreakpointManager.instance()
+          .allBreakpointLocations()
+          .map((location) => location.breakpoint)
+          .filter((breakpoint) => breakpoint.url() === `file://${file}` && breakpoint.lineNumber() === line - 1);
+      for (let i = 0; i < 100 && !breakpoints().some((b) => b.bound()); i++) await wait(100);
+      const bound = breakpoints().some((b) => b.bound());
+      void manager.primaryPageTarget().runtimeAgent().invoke_evaluate({ expression: 'setTimeout(() => NSDTSwiftDemo.fibonacci(10), 0); 1' });
+      for (let i = 0; i < 100 && !model.isPaused(); i++) await wait(100);
+      if (!model.isPaused()) return { bound, paused: false };
+      const details = model.debuggerPausedDetails();
+      const top = details.callFrames[0];
+      globalThis.__smokeBreakpoint = breakpoints()[0];
+      return { bound, paused: true, topUrl: top.script.sourceURL, topLine: top.location().lineNumber + 1, hitBreakpoints: details.breakpointIds };
+    }, { file: swift, line: swiftLine });
+    console.log(`info - restored breakpoint: ${JSON.stringify(restored)}`);
+    check(restored.bound, 'the restored Swift breakpoint resolves in the new window');
+    check(
+      restored.paused && restored.topUrl === `file://${swift}` && restored.topLine === swiftLine && restored.hitBreakpoints.length > 0,
+      'JS stops at the restored Swift breakpoint',
+    );
+    check(await removeBreakpointAndResume(devtools), 'removing the restored breakpoint and resuming works');
+    const afterRestored = await evaluateJs(devtools, 'NSDTSwiftDemo.fibonacci(10)', 15000);
+    check(afterRestored.value === 55, `JS still calls Swift afterwards (${JSON.stringify(afterRestored)})`);
+  }
 
   const paused = await devtools.evaluate(async () => {
     const SDK = await import('./core/sdk/sdk.js');
