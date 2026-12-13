@@ -6,6 +6,7 @@ import type { TargetRegistry } from '../targets/registry.ts';
 import { ScreencastRelay } from '../screencast/relay.ts';
 import type { ScreencastOptions } from '../screencast/source.ts';
 import type { Channel } from './channel.ts';
+import { dropRuntimeHandleRoots } from './heap-snapshot.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 import { AppStorage } from './storage.ts';
 
@@ -14,6 +15,7 @@ const RECONNECT_INTERVAL_MS = 750;
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
 const NATIVE_STACK_TIMEOUT_MS = 1500;
+const SNAPSHOT_CHUNK_SIZE = 1 << 20;
 /** Answered by the proxy, which adds the target's native log; the app sees them too in case it implements any. */
 const LOG_COMMANDS = new Set(['Log.enable', 'Log.disable', 'Log.clear', 'Log.startViolationsReport', 'Log.stopViolationsReport']);
 
@@ -56,6 +58,9 @@ export class TabSession {
   private screencastOnApp = false;
   private loggedUnpreparedSnapshot = false;
   private inbound: Promise<void> = Promise.resolve();
+  /** A heap snapshot's chunks, held until it ends so the runtime's own roots can be dropped. */
+  private snapshotChunks: string[] | null = null;
+  private snapshotRequestId: number | null = null;
   /** The session that asked for native logs, until it disables them or detaches. */
   private nativeLogsSession: string | null = null;
   private nativeLogs: NativeLogStream | null = null;
@@ -107,7 +112,11 @@ export class TabSession {
       return;
     }
     if (message.method === 'HeapProfiler.takeHeapSnapshot') {
-      void this.prepareHeapSnapshot().then(() => this.forwardToApp(message));
+      void this.prepareHeapSnapshot().then(() => {
+        this.snapshotChunks = [];
+        this.snapshotRequestId = message.id ?? null;
+        this.forwardToApp(message);
+      });
       return;
     }
     this.forwardToApp(message);
@@ -171,6 +180,23 @@ export class TabSession {
     const { result, exceptionDetails } = (response?.result ?? {}) as { result?: { value?: unknown }; exceptionDetails?: unknown };
     const stack = exceptionDetails ? null : toNativeStack(result?.value);
     if (stack) params.asyncStackTrace = { ...stack, ...(params.asyncStackTrace ? { parent: params.asyncStackTrace } : {}) };
+  }
+
+  private flushSnapshot(sessionId: string): void {
+    const chunks = this.snapshotChunks ?? [];
+    this.snapshotChunks = null;
+    this.snapshotRequestId = null;
+    let text = chunks.join('');
+    try {
+      const result = dropRuntimeHandleRoots(text);
+      text = result.text;
+      if (result.removed) console.log(`[proxy] ${this.targetId}: dropped ${result.removed} runtime handle roots from the heap snapshot`);
+    } catch (error) {
+      console.log(`[proxy] ${this.targetId}: heap snapshot left as is (${(error as Error).message})`);
+    }
+    for (let i = 0; i < text.length; i += SNAPSHOT_CHUNK_SIZE) {
+      this.send({ method: 'HeapProfiler.addHeapSnapshotChunk', params: { chunk: text.slice(i, i + SNAPSHOT_CHUNK_SIZE) }, sessionId });
+    }
   }
 
   private forwardToApp(message: CdpMessage): void {
@@ -357,6 +383,11 @@ export class TabSession {
       // Later messages wait for a pause being annotated, so a resume can't overtake it.
       this.inbound = this.inbound.then(async () => {
         if (message.method === 'Debugger.paused') await this.addNativeStack(message);
+        if (this.snapshotChunks && message.method === 'HeapProfiler.addHeapSnapshotChunk') {
+          this.snapshotChunks.push((message.params as { chunk: string }).chunk);
+          return;
+        }
+        if (this.snapshotChunks && message.id !== undefined && message.id === this.snapshotRequestId) this.flushSnapshot(sessionId);
         this.send({ ...message, sessionId });
       });
     });
@@ -391,6 +422,8 @@ export class TabSession {
     this.proxyRequests.clear();
     this.channel = null;
     this.sessionId = null;
+    this.snapshotChunks = null;
+    this.snapshotRequestId = null;
     this.send({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: pageTargetId } });
     if (!this.closed) void this.attachLoop();
   }
