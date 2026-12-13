@@ -174,7 +174,7 @@ try {
   check(after.value === 'after:42', `JS target evaluates after native resume (${JSON.stringify(after)})`);
   await devtools.screenshot({ path: path.join(out, 'lldb-after-resume.png') });
 
-  // Known to leave the app's JS inspector unresponsive after resuming; opt-in.
+  // Opt-in: one run of this left the app's JS inspector unresponsive after resuming.
   if (values['js-to-native']) {
     // A symbolic breakpoint on a native function the app calls from JS, to see what LLDB's
     // backtrace shows for the JS frames in between.

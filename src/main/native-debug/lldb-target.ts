@@ -106,8 +106,8 @@ class LldbTarget implements ExtraTarget {
     });
     await this.dap.call('attach', { pid: this.pid });
     await this.dap.call('configurationDone');
-    // lldb-dap sometimes leaves the process stopped from the attach, which freezes the app and
-    // its JS inspector; a stop nobody asked for during startup is resumed.
+    // A stopped process also freezes the JS inspector, so any stop left over from the attach
+    // is resumed; lldb-dap normally resumes after configurationDone and this is then a no-op.
     this.startupUntil = Date.now() + STARTUP_GRACE_MS;
     await this.dap.request('continue', { threadId: 0 });
     if (this.disposed) {
