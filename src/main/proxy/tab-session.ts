@@ -5,11 +5,13 @@ import type { TargetRegistry } from '../targets/registry.ts';
 import { ScreencastRelay } from '../screencast/relay.ts';
 import type { ScreencastOptions } from '../screencast/source.ts';
 import type { Channel } from './channel.ts';
+import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
+const NATIVE_STACK_TIMEOUT_MS = 1500;
 
 interface CdpMessage {
   id?: number;
@@ -49,6 +51,7 @@ export class TabSession {
   /** Set once the target turned out to have no host capture; the app then gets the commands. */
   private screencastOnApp = false;
   private loggedUnpreparedSnapshot = false;
+  private inbound: Promise<void> = Promise.resolve();
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -129,6 +132,28 @@ export class TabSession {
       return;
     }
     this.reply(message, { result: { object: result } });
+  }
+
+  /**
+   * Shows the native frames under the paused JS ones, as an async segment of the call stack:
+   * the Java stack on Android, the native stack on iOS.
+   */
+  private async addNativeStack(message: CdpMessage): Promise<void> {
+    const params = message.params as { callFrames?: { callFrameId: string }[]; asyncStackTrace?: unknown } | undefined;
+    const top = params?.callFrames?.[0];
+    if (!params || !top) return;
+    const response = await Promise.race([
+      this.requestApp('Debugger.evaluateOnCallFrame', {
+        callFrameId: top.callFrameId,
+        expression: NATIVE_STACK_EXPRESSION,
+        returnByValue: true,
+        silent: true,
+      }),
+      delay(NATIVE_STACK_TIMEOUT_MS).then(() => null),
+    ]);
+    const { result, exceptionDetails } = (response?.result ?? {}) as { result?: { value?: unknown }; exceptionDetails?: unknown };
+    const stack = exceptionDetails ? null : toNativeStack(result?.value);
+    if (stack) params.asyncStackTrace = { ...stack, ...(params.asyncStackTrace ? { parent: params.asyncStackTrace } : {}) };
   }
 
   private forwardToApp(message: CdpMessage): void {
@@ -281,7 +306,11 @@ export class TabSession {
         }
         this.pending.delete(message.id);
       }
-      this.send({ ...message, sessionId });
+      // Later messages wait for a pause being annotated, so a resume can't overtake it.
+      this.inbound = this.inbound.then(async () => {
+        if (message.method === 'Debugger.paused') await this.addNativeStack(message);
+        this.send({ ...message, sessionId });
+      });
     });
     channel.onClose((reason) => this.detach(sessionId, pageTargetId, reason));
 
