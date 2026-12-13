@@ -285,15 +285,18 @@ async function userSourceChecks(devtools, openedAt) {
 
   await inDevTools(devtools, async ({ UI }) => UI.ViewManager.ViewManager.instance().showView('sources'));
   await sleep(1000);
-  // The NativeScript frontend has no Page navigator, so the files are shown through Quick Open.
-  await devtools.keyboard.press(process.platform === 'darwin' ? 'Meta+P' : 'Control+P');
+  await inDevTools(devtools, async ({ UI }, urls) => {
+    const Workspace = await import('./models/workspace/workspace.js');
+    await UI.ViewManager.ViewManager.instance().showView('navigator-network');
+    const navigator = await UI.ViewManager.ViewManager.instance().view('navigator-network').widget();
+    for (const url of urls) navigator.revealUISourceCode(Workspace.Workspace.WorkspaceImpl.instance().uiSourceCodeForURL(url), false);
+  }, [greeter, counter]).catch((error) => console.log(`info - revealing the files in the Page tree failed: ${error.message}`));
   await sleep(500);
-  await devtools.keyboard.type('nsdebug');
-  await sleep(1000);
-  const quickOpen = path.join(out, 'java-user-sources-listed.png');
-  await devtools.screenshot({ path: quickOpen });
-  screenshots.push(quickOpen);
-  await devtools.keyboard.press('Escape');
+  const inTree = await Promise.all(['Greeter.java', 'Counter.kt'].map((name) => devtools.getByRole('treeitem').filter({ hasText: name }).first().isVisible()));
+  check(inTree.length === 2 && inTree.every(Boolean), `the Page tree shows com > example/nsdebug > Greeter.java and Counter.kt before any stop`);
+  const listedShot = path.join(out, 'java-user-sources-listed.png');
+  await devtools.screenshot({ path: listedShot });
+  screenshots.push(listedShot);
 
   const specs = [
     { key: 'greet', url: greeter, line: 13 },
@@ -313,6 +316,13 @@ async function userSourceChecks(devtools, openedAt) {
       const started = performance.now();
       const response = await setByUrl(params);
       window.__set.push({ id: response.breakpointId, line: params.lineNumber + 1, locations: response.locations?.length ?? -1, ms: Math.round(performance.now() - started) });
+      return response;
+    };
+    window.__removed = [];
+    const removeById = agent.invoke_removeBreakpoint.bind(agent);
+    agent.invoke_removeBreakpoint = async (params) => {
+      const response = await removeById(params);
+      window.__removed.push(params.breakpointId);
       return response;
     };
     const resolved = debug.breakpointResolved.bind(debug);
@@ -354,6 +364,8 @@ async function userSourceChecks(devtools, openedAt) {
     `breakpoints set from the frontend before their classes load are pending (${set.map((s) => `${s.line}: ${s.locations} locations in ${s.ms} ms`).join(', ')})`,
   );
 
+  const idOf = (line) => set.find((s) => s.line === line)?.id;
+
   // The JS call blocks while Java is paused, so it is only awaited after the last stop.
   const call = (expression) => inDevTools(devtools, async ({ page }, expression) => {
     const started = performance.now();
@@ -362,28 +374,27 @@ async function userSourceChecks(devtools, openedAt) {
     return (await pause) ? { ms: Math.round(performance.now() - started), ...(await window.__top()) } : null;
   }, expression);
   // The breakpoint is also set on the page target, whose removal only completes once the main
-  // thread runs again, so removing it is not awaited.
-  const removeAndResume = (key, expectStop) => inDevTools(devtools, async ({ SDK, java }, [key, expectStop]) => {
+  // thread runs again, so only the Java target's removal is awaited.
+  const removeAndResume = (key, line, expectStop) => inDevTools(devtools, async ({ SDK, java }, [key, id, expectStop]) => {
     void window.__breakpoints[key].remove(false);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (let i = 0; i < 50 && !window.__removed.includes(id); i++) await new Promise((resolve) => setTimeout(resolve, 100));
     const pause = window.__pause(expectStop ? 10000 : 1500);
     java.model(SDK.DebuggerModel.DebuggerModel).resume();
     if (await pause) return { stop: await window.__top() };
     return { value: await Promise.race([window.__value, new Promise((resolve) => setTimeout(() => resolve('timeout'), 8000))]) };
-  }, [key, expectStop]);
-  const idOf = (line) => set.find((s) => s.line === line)?.id;
+  }, [key, idOf(line), expectStop]);
 
   const greet = await call('new com.example.nsdebug.Greeter("smoke").greet(2)');
   check(
     greet?.url === greeter && greet.line === 13 && greet.hitBreakpoints.includes(idOf(13)) && ['times=2', 'i=0'].every((l) => greet.locals.includes(l)),
     `a Java breakpoint hits when JS calls the class (${JSON.stringify(greet)})`,
   );
-  const anonymous = await removeAndResume('greet', true);
+  const anonymous = await removeAndResume('greet', 13, true);
   check(
     anonymous.stop?.url === greeter && anonymous.stop.line === 18 && anonymous.stop.frames[0].startsWith('Greeter$1.format'),
     `removing it lets the loop run on, and a breakpoint in an anonymous class hits (${JSON.stringify(anonymous)})`,
   );
-  const greeted = await removeAndResume('anonymous', false);
+  const greeted = await removeAndResume('anonymous', 18, false);
   check(greeted.value === '[Hello, smoke!Hello, smoke!]', `the JS call returns after resume (${JSON.stringify(greeted)})`);
 
   const kotlin = await call('com.example.nsdebug.CounterKt.describe(3)');
@@ -391,26 +402,17 @@ async function userSourceChecks(devtools, openedAt) {
     kotlin?.url === counter && kotlin.line === 7 && kotlin.hitBreakpoints.includes(idOf(7)) && kotlin.locals.some((l) => l.startsWith('total=')),
     `a Kotlin breakpoint hits, with locals (${JSON.stringify(kotlin)})`,
   );
-  try {
-    await devtools.getByRole('tab', { name: 'Page' }).first().click({ timeout: 2000 });
-    for (const folder of ['com', 'example', 'nsdebug']) {
-      await devtools.getByRole('treeitem', { name: folder }).first().click({ timeout: 2000 });
-      await devtools.keyboard.press('ArrowRight');
-      await sleep(300);
-    }
-  } catch (error) {
-    console.log(`info - couldn't expand the Page tree: ${error.message.split('\n')[0]}`);
-  }
+  await inDevTools(devtools, async ({ UI }) => UI.ViewManager.ViewManager.instance().showView('navigator-network'));
   await sleep(1500);
   const screenshot = path.join(out, 'java-user-sources-kotlin.png');
   await devtools.screenshot({ path: screenshot });
   screenshots.push(screenshot);
-  const inlined = await removeAndResume('kotlin', true);
+  const inlined = await removeAndResume('kotlin', 7, true);
   check(
     inlined.stop?.line === 27 && inlined.stop.frames[1] === 'Counter.sum Counter.kt:22',
     `a frame in inlined Kotlin code maps through the SMAP to the inline function's line (${JSON.stringify(inlined)})`,
   );
-  const described = await removeAndResume('inlined', false);
+  const described = await removeAndResume('inlined', 27, false);
   check(described.value === 'Counter: 6', `the Kotlin call returns after resume (${JSON.stringify(described)})`);
 
   const resolved = await inDevTools(devtools, () => window.__resolved);
