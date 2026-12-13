@@ -16,6 +16,57 @@ npm run dev        # electron-vite with HMR for the launcher UI
 npm run build && npm start
 ```
 
+### Without Electron (browser mode)
+
+Like React Native's debugger, the shell can also run as a plain Node process that reuses the
+Chrome, Edge or Chromium you already have:
+
+```sh
+npm install && npm run build          # builds the launcher UI into out/renderer
+node bin/nativescript-devtools.mjs    # or `npm run start:browser`, or `npm link` then `nativescript-devtools`
+```
+
+It starts the same proxy and target discovery, serves the launcher at
+`http://127.0.0.1:9339/launcher/` (`/` redirects there), and opens it and every DevTools window as
+a Chromium app window (`--app=…/frontend/ns_app.html?ws=…`). The browser runs on a profile of its
+own (`~/Library/Application Support/nativescript-devtools/browser-profile` on macOS,
+`$XDG_CONFIG_HOME/nativescript-devtools` on Linux, `%LOCALAPPDATA%\nativescript-devtools` on
+Windows), so it never touches your own profile. Stopping the CLI (Ctrl+C) quits that browser
+instance.
+
+| Option | |
+|---|---|
+| `--port <n>` | proxy and launcher port (default 9339, or `NS_DEVTOOLS_PORT`; a free port if busy) |
+| `--no-open` | don't open the launcher window |
+| `--inspect <id>` | open DevTools for a target as soon as it is listed: an id from `/json/list`, or an app id when it runs on one device only |
+| `--browser <path>` | browser executable (or `NS_DEVTOOLS_BROWSER`) |
+
+The browser is looked up the way React Native does it: Google Chrome, Chrome Canary, Chromium and
+Microsoft Edge app bundles on macOS; `google-chrome`/`chromium`/`microsoft-edge` on `PATH` on Linux;
+the usual install folders on Windows. Without one, the CLI prints the URLs and the launcher opens
+DevTools in a normal tab of whatever browser it runs in; use a Chromium-based one.
+
+The launcher talks to the shell over `/api/` (`GET /api/targets`, `POST /api/targets/open`,
+`POST /api/manual`) instead of Electron IPC; it polls for target changes every 2 s. POSTs are only
+accepted from the proxy's own origin (or from clients that send no `Origin`, such as `curl`).
+
+What the Electron app still does that browser mode doesn't:
+- **Focusing a target's window.** Inspecting an app again focuses its Electron window. Browser
+  mode can't find its windows again, so it refuses with "DevTools is already open" while one is
+  connected.
+- **Window titles.** Electron windows are titled `<app> — <device>`; browser windows show the
+  frontend's own title.
+- **Bundled-frontend fallback.** Without the NativeScript frontend build, Electron falls back to
+  its bundled `devtools://` frontend. Browser mode can't open `devtools://` URLs and asks for the
+  build instead (`chrome://inspect` still works against `/json/list`).
+- **Single instance.** Electron refuses a second copy; a second CLI simply takes another port.
+- **Browser version.** The frontend fork tracks Electron's Chromium; a much newer or older
+  installed Chrome can differ in behavior.
+
+`bin/nativescript-devtools.mjs` runs the TypeScript sources through Node's type stripping (Node
+≥ 22.18), which works from a checkout or `npm link` but not from an installed dependency, where Node
+refuses to strip types under `node_modules`. Publishing it needs a compiled CLI.
+
 Checks:
 
 ```sh
@@ -78,7 +129,7 @@ proxy port (default 9339; a random port if that one is busy).
 ## How it works
 
 ```
-launcher window ──IPC──▶ main process
+launcher window ──IPC (Electron) or /api/ (browser mode)──▶ main process / CLI
                          ├─ TargetRegistry ◀─ providers: iOS simulator · Android · manual
                          └─ proxy  http://127.0.0.1:9339
                               /json/list            Chrome-compatible discovery
