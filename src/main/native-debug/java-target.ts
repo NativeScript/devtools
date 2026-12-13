@@ -1,10 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
-import os from 'node:os';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { run } from '../exec.ts';
 import type { ExtraTarget, ExtraTargetProvider } from '../proxy/extra-target.ts';
-import { EventKind, JdwpClient, StepDepth, Tag, type Location, type Value } from './jdwp.ts';
+import {
+  classSource,
+  findSdkSource,
+  indexSources,
+  isInPackage,
+  javaSourceRoots,
+  javaSourceUrl,
+  packagePattern,
+  parseJavaSourceUrl,
+  type SourceEntry,
+} from './java-sources.ts';
+import { EventKind, JdwpClient, StepDepth, SuspendPolicy, Tag, type JdwpEvent, type Location, type Value } from './jdwp.ts';
+import { mapSmapLine, parseSmap, type Smap } from './smap.ts';
 
 interface CdpMessage {
   id?: number;
@@ -21,7 +32,37 @@ type Handle =
 interface Script {
   scriptId: string;
   url: string;
-  className: string;
+  text: string;
+}
+
+/** A line-table entry, mapped through the class's SMAP to the file and line it came from. */
+interface MappedLine {
+  index: bigint;
+  url: string;
+  line: number;
+}
+
+interface ClassInfo {
+  signature: string;
+  url: string;
+  smap: Smap | null;
+  methods?: Map<bigint, { name: string; lines: MappedLine[] }>;
+}
+
+interface Breakpoint {
+  url: string;
+  /** 1-based, as in line tables. */
+  line: number;
+  requests: Set<number>;
+  boundAt: Set<string>;
+}
+
+/** The classes of one source file, kept current by a CLASS_PREPARE request while it has breakpoints. */
+interface Watch {
+  url: string;
+  packagePath: string;
+  requests: number[];
+  classes: Set<bigint>;
 }
 
 const ACC_STATIC = 0x0008;
@@ -29,14 +70,15 @@ const MAX_ARRAY_ITEMS = 100;
 const MAX_FRAMES = 40;
 /** Placeholder sources need as many lines as the highest line a frame can stop on. */
 const PLACEHOLDER_LINES = 20000;
-const IDLE_CLASSES = ['Landroid/os/MessageQueue;'];
+/** JDWP ClassStatus.PREPARED: breakpoints can only be set in prepared classes. */
+const CLASS_PREPARED = 2;
 
 /**
  * Exposes an Android app's JVM as a second debugger target over JDWP, so Java and Kotlin frames
  * of the main thread show up in the same DevTools window as the app's JavaScript.
  *
- * Source roots for Java and Kotlin files go in
- * `NS_DEVTOOLS_JAVA_SOURCES` (path-delimited), otherwise Sources shows a placeholder.
+ * Sources lists the Java and Kotlin files of the app's project (see `java-sources.ts`) from the
+ * start; classes are bound to them by package and `SourceFile` as they load.
  */
 export const javaTargets: ExtraTargetProvider = async (targetId, send) => {
   const match = /^android:([^:]+):(.+)$/.exec(targetId);
@@ -56,7 +98,8 @@ export const javaTargets: ExtraTargetProvider = async (targetId, send) => {
     throw error;
   }
   client.onClosed(() => void run(adb, ['-s', serial, 'forward', '--remove', `tcp:${port}`]).catch(() => undefined));
-  const target = await JavaTarget.create(client, targetId, appId, send);
+  const apiLevel = Number((await run(adb, ['-s', serial, 'shell', 'getprop', 'ro.build.version.sdk']).catch(() => ({ stdout: '' }))).stdout.trim()) || null;
+  const target = await JavaTarget.create(client, targetId, appId, send, apiLevel);
   return [target];
 };
 
@@ -73,31 +116,55 @@ export class JavaTarget implements ExtraTarget {
   private stepRequest: number | null = null;
   private handles = new Map<string, Handle>();
   private nextHandle = 1;
+  private readonly apiLevel: number | null;
   private scriptsByUrl = new Map<string, Script>();
   private scriptsById = new Map<string, Script>();
   private classNames = new Map<bigint, string>();
-  private breakpoints = new Map<string, number[]>();
-  private sourceIndex: string[] | null = null;
+  private classes = new Map<bigint, ClassInfo>();
+  private breakpoints = new Map<string, Breakpoint>();
+  private nextBreakpoint = 1;
+  private watches = new Map<string, Promise<Watch>>();
+  private watchesByRequest = new Map<number, string>();
+  private sourceIndex: Map<string, SourceEntry> | null = null;
+  private events = Promise.resolve();
 
-  private constructor(client: JdwpClient, targetId: string, appId: string, mainThread: bigint, send: (message: Record<string, unknown>) => void) {
+  private constructor(
+    client: JdwpClient,
+    targetId: string,
+    appId: string,
+    mainThread: bigint,
+    send: (message: Record<string, unknown>) => void,
+    apiLevel: number | null,
+  ) {
     this.client = client;
     this.appId = appId;
     this.mainThread = mainThread;
     this.send = send;
+    this.apiLevel = apiLevel;
     this.targetInfo = { targetId: `${targetId}#java`, type: 'worker', title: 'Java (main)', url: `java://${appId}` };
-    client.onEvents((events) => void this.onEvents(events));
+    client.onEvents((events, suspendPolicy) => {
+      this.events = this.events
+        .then(() => this.onEvents(events, suspendPolicy))
+        .catch((error: Error) => console.log(`[proxy] java: handling JDWP events failed: ${error.message}`));
+    });
     client.onClosed((reason) => {
       for (const listener of this.closeListeners) listener(reason);
     });
   }
 
-  static async create(client: JdwpClient, targetId: string, appId: string, send: (message: Record<string, unknown>) => void): Promise<JavaTarget> {
+  static async create(
+    client: JdwpClient,
+    targetId: string,
+    appId: string,
+    send: (message: Record<string, unknown>) => void,
+    apiLevel: number | null = null,
+  ): Promise<JavaTarget> {
     let mainThread: bigint | null = null;
     for (const thread of await client.allThreads()) {
       if ((await client.threadName(thread)) === 'main') mainThread = thread;
     }
     if (mainThread === null) throw new Error('the JVM has no main thread');
-    return new JavaTarget(client, targetId, appId, mainThread, send);
+    return new JavaTarget(client, targetId, appId, mainThread, send, apiLevel);
   }
 
   onClose(listener: (reason: string) => void): void {
@@ -122,8 +189,9 @@ export class JavaTarget implements ExtraTarget {
     const params = (message.params ?? {}) as Record<string, unknown>;
     switch (message.method) {
       case 'Debugger.enable':
+        for (const entry of this.sources().values()) this.scriptForUrl(entry.url, false);
         this.enabled = true;
-        void this.announceAppClasses();
+        for (const script of this.scriptsByUrl.values()) this.announce(script);
         if (this.pausedThread !== null) void this.emitPaused(this.pausedThread, 'other');
         return { debuggerId: `java-${this.sessionId}` };
       case 'Debugger.disable':
@@ -150,14 +218,11 @@ export class JavaTarget implements ExtraTarget {
       case 'Debugger.stepOut':
         return this.step(StepDepth.OUT);
       case 'Debugger.getScriptSource':
-        return { scriptSource: this.source(String(params.scriptId)) };
+        return { scriptSource: this.scriptsById.get(String(params.scriptId))?.text ?? '' };
       case 'Debugger.setBreakpointByUrl':
         return this.setBreakpoint(params as { url?: string; lineNumber: number });
       case 'Debugger.removeBreakpoint':
-        for (const request of this.breakpoints.get(String(params.breakpointId)) ?? []) {
-          await this.client.clearRequest(EventKind.BREAKPOINT, request).catch(() => undefined);
-        }
-        this.breakpoints.delete(String(params.breakpointId));
+        await this.removeBreakpoint(String(params.breakpointId));
         return {};
       case 'Debugger.getPossibleBreakpoints':
         return { locations: [] };
@@ -203,18 +268,56 @@ export class JavaTarget implements ExtraTarget {
     return {};
   }
 
-  private async onEvents(events: { kind: number; requestId: number; thread?: bigint }[]): Promise<void> {
-    for (const event of events) {
-      if (event.thread === undefined) continue;
-      if (event.kind === EventKind.SINGLE_STEP && event.requestId === this.stepRequest) {
-        this.stepRequest = null;
-        await this.client.clearRequest(EventKind.SINGLE_STEP, event.requestId).catch(() => undefined);
+  private async onEvents(events: JdwpEvent[], suspendPolicy: number): Promise<void> {
+    let stopped = false;
+    let preparing: bigint | undefined;
+    try {
+      for (const event of events) {
+        if (event.kind === EventKind.CLASS_PREPARE) {
+          preparing = event.thread;
+          await this.onClassPrepare(event);
+          continue;
+        }
+        if (event.thread === undefined) continue;
+        if (event.kind === EventKind.SINGLE_STEP && event.requestId === this.stepRequest) {
+          this.stepRequest = null;
+          await this.client.clearRequest(EventKind.SINGLE_STEP, event.requestId).catch(() => undefined);
+        }
+        if (event.kind !== EventKind.SINGLE_STEP && event.kind !== EventKind.BREAKPOINT) continue;
+        stopped = true;
+        this.pausedThread = event.thread;
+        const hit = [...this.breakpoints].filter(([, breakpoint]) => breakpoint.requests.has(event.requestId)).map(([id]) => id);
+        await this.emitPaused(event.thread, event.kind === EventKind.BREAKPOINT ? 'other' : 'step', hit);
+        return;
       }
-      if (event.kind !== EventKind.SINGLE_STEP && event.kind !== EventKind.BREAKPOINT) continue;
-      this.pausedThread = event.thread;
-      const hit = [...this.breakpoints].filter(([, ids]) => ids.includes(event.requestId)).map(([id]) => id);
-      await this.emitPaused(event.thread, event.kind === EventKind.BREAKPOINT ? 'other' : 'step', hit);
-      return;
+    } finally {
+      // A class-prepare event suspends the thread loading the class, usually the app's main thread.
+      if (!stopped && preparing !== undefined && suspendPolicy !== SuspendPolicy.NONE) {
+        if (preparing === 0n || suspendPolicy === SuspendPolicy.ALL) await this.client.resumeVm().catch(() => undefined);
+        else await this.client.resumeThread(preparing).catch(() => undefined);
+      }
+    }
+  }
+
+  private async onClassPrepare(event: JdwpEvent): Promise<void> {
+    const url = this.watchesByRequest.get(event.requestId);
+    const pending = url === undefined ? undefined : this.watches.get(url);
+    if (!pending || event.classId === undefined || event.signature === undefined) return;
+    const watch = await pending;
+    if (!isInPackage(event.signature, watch.packagePath) || watch.classes.has(event.classId)) return;
+    this.classNames.set(event.classId, event.signature);
+    if ((await this.classInfo(event.classId)).url !== watch.url) return;
+    watch.classes.add(event.classId);
+    for (const [breakpointId, breakpoint] of this.breakpoints) {
+      if (breakpoint.url !== watch.url) continue;
+      const wasBound = breakpoint.requests.size > 0;
+      await this.bind(breakpoint, event.classId);
+      if (wasBound || breakpoint.requests.size === 0) continue;
+      this.send({
+        method: 'Debugger.breakpointResolved',
+        params: { breakpointId, location: { scriptId: this.scriptForUrl(breakpoint.url).scriptId, lineNumber: breakpoint.line - 1, columnNumber: 0 } },
+        sessionId: this.sessionId,
+      });
     }
   }
 
@@ -224,18 +327,16 @@ export class JavaTarget implements ExtraTarget {
     const callFrames = [];
     for (const [index, frame] of frames.entries()) {
       const { location } = frame;
-      const script = await this.scriptFor(location.classId);
-      const methods = await this.client.methods(location.classId);
-      const method = methods.find((m) => m.methodId === location.methodId);
-      const lineTable = await this.client.lineTable(location.classId, location.methodId);
-      const line = lineFor(lineTable?.lines ?? [], location.index);
-      const className = script.className;
+      const info = await this.classInfo(location.classId);
+      const method = (await this.methodLines(location.classId)).get(location.methodId);
+      const mapped = lineAt(method?.lines ?? [], location.index);
+      const script = this.scriptForUrl(mapped?.url ?? info.url);
       const handle = this.handle_({ kind: 'locals', thread, frameId: frame.frameId, location });
       const thisValue = await this.client.thisObject(thread, frame.frameId).catch(() => null);
       callFrames.push({
         callFrameId: `java-frame:${index}`,
-        functionName: `${this.classNames.get(location.classId)?.slice(1, -1).split('/').pop() ?? className}.${method?.name ?? '?'}`,
-        location: { scriptId: script.scriptId, lineNumber: Math.max(0, line - 1), columnNumber: 0 },
+        functionName: `${info.signature.slice(1, -1).split('/').pop()}.${method?.name ?? '?'}`,
+        location: { scriptId: script.scriptId, lineNumber: Math.max(0, (mapped?.line ?? 0) - 1), columnNumber: 0 },
         url: script.url,
         scopeChain: [{ type: 'local', object: { type: 'object', className: 'Object', description: 'Locals', objectId: handle } }],
         this: thisValue && thisValue.value !== 0n ? await this.remote(thisValue) : { type: 'undefined' },
@@ -244,106 +345,164 @@ export class JavaTarget implements ExtraTarget {
     this.send({ method: 'Debugger.paused', params: { callFrames, reason, hitBreakpoints }, sessionId: this.sessionId });
   }
 
-  /** Announces the app's own classes up front so they can get breakpoints before they run. */
-  private async announceAppClasses(): Promise<void> {
-    const prefixes = [`L${this.appId.replaceAll('.', '/')}/`, 'Lcom/tns/', 'Lorg/nativescript/', ...IDLE_CLASSES];
-    const classes = await this.client.allClasses().catch(() => []);
-    for (const info of classes) {
-      if (!prefixes.some((prefix) => info.signature.startsWith(prefix))) continue;
-      this.classNames.set(info.typeId, info.signature);
-      await this.scriptFor(info.typeId).catch(() => undefined);
-    }
-  }
-
-  private async scriptFor(classId: bigint): Promise<Script> {
+  private async classInfo(classId: bigint): Promise<ClassInfo> {
+    const known = this.classes.get(classId);
+    if (known) return known;
     const signature = this.classNames.get(classId) ?? (await this.client.signature(classId));
     this.classNames.set(classId, signature);
-    const binaryName = signature.slice(1, -1);
-    const packagePath = binaryName.includes('/') ? binaryName.slice(0, binaryName.lastIndexOf('/')) : '';
-    const outerName = binaryName.slice(packagePath ? packagePath.length + 1 : 0).split('$')[0];
-    const sourceFile = (await this.client.sourceFile(classId).catch(() => null)) ?? `${outerName}.java`;
-    const url = `java://${packagePath ? `${packagePath}/` : ''}${sourceFile}`;
+    const sourceFile = await this.client.sourceFile(classId).catch(() => null);
+    const smapText = await this.client.sourceDebugExtension(classId).catch(() => null);
+    const info: ClassInfo = { signature, url: classSource(signature, sourceFile).url, smap: smapText ? parseSmap(smapText) : null };
+    this.classes.set(classId, info);
+    return info;
+  }
+
+  /** Each method's line table, with inlined Kotlin code mapped back to the file it was inlined from. */
+  private async methodLines(classId: bigint): Promise<Map<bigint, { name: string; lines: MappedLine[] }>> {
+    const info = await this.classInfo(classId);
+    if (info.methods) return info.methods;
+    const { packagePath } = classSource(info.signature, null);
+    const methods = new Map<bigint, { name: string; lines: MappedLine[] }>();
+    for (const method of await this.client.methods(classId)) {
+      const table = await this.client.lineTable(classId, method.methodId);
+      const lines = (table?.lines ?? []).map(({ index, line }) => {
+        const mapped = info.smap ? mapSmapLine(info.smap, line) : null;
+        if (!mapped) return { index, url: info.url, line };
+        const filePackage = mapped.file.path?.includes('/') ? mapped.file.path.slice(0, mapped.file.path.lastIndexOf('/')) : packagePath;
+        return { index, url: javaSourceUrl(filePackage, mapped.file.name), line: mapped.line };
+      });
+      methods.set(method.methodId, { name: method.name, lines });
+    }
+    info.methods = methods;
+    return methods;
+  }
+
+  private sources(): Map<string, SourceEntry> {
+    if (this.sourceIndex) return this.sourceIndex;
+    const roots = javaSourceRoots(this.appId);
+    this.sourceIndex = indexSources(roots);
+    console.log(`[proxy] java: ${this.sourceIndex.size} source files under ${roots.length ? roots.join(path.delimiter) : '(no source roots)'}`);
+    return this.sourceIndex;
+  }
+
+  private scriptForUrl(url: string, announce = true): Script {
     let script = this.scriptsByUrl.get(url);
-    if (!script) {
-      script = { scriptId: `java-${this.scriptsByUrl.size + 1}`, url, className: `${packagePath.replaceAll('/', '.')}.${outerName}` };
-      this.scriptsByUrl.set(url, script);
-      this.scriptsById.set(script.scriptId, script);
-      if (this.enabled) {
-        this.send({
-          method: 'Debugger.scriptParsed',
-          params: {
-            scriptId: script.scriptId,
-            url,
-            startLine: 0,
-            startColumn: 0,
-            endLine: PLACEHOLDER_LINES,
-            endColumn: 0,
-            executionContextId: 0,
-            hash: script.scriptId,
-            isLiveEdit: false,
-            sourceMapURL: '',
-            hasSourceURL: false,
-            isModule: false,
-            length: 0,
-            scriptLanguage: 'JavaScript',
-          },
-          sessionId: this.sessionId,
-        });
+    if (script) return script;
+    script = { scriptId: `java-${this.scriptsByUrl.size + 1}`, url, text: this.sourceText(url) };
+    this.scriptsByUrl.set(url, script);
+    this.scriptsById.set(script.scriptId, script);
+    if (announce) this.announce(script);
+    return script;
+  }
+
+  private sourceText(url: string): string {
+    const parsed = parseJavaSourceUrl(url);
+    const file = this.sources().get(url)?.path ?? (parsed ? findSdkSource(parsed.packagePath, parsed.sourceName, this.apiLevel) : null);
+    if (file) {
+      try {
+        return readFileSync(file, 'utf8');
+      } catch {
+        // Fall through to the placeholder.
       }
     }
-    return { ...script, className: `${packagePath.replaceAll('/', '.')}${packagePath ? '.' : ''}${binaryName.split('/').pop()?.replaceAll('$', '.')}` };
+    return `// source not available: ${url.slice('java://'.length)}${'\n'.repeat(PLACEHOLDER_LINES)}`;
   }
 
-  private source(scriptId: string): string {
-    const script = this.scriptsById.get(scriptId);
-    if (!script) return '';
-    const relative = script.url.slice('java://'.length);
-    const onDisk = this.sources().find((file) => file.endsWith(`/${relative}`));
-    if (onDisk) return readFileSync(onDisk, 'utf8');
-    return `// source not available: ${script.className}${'\n'.repeat(PLACEHOLDER_LINES)}`;
-  }
-
-  private sources(): string[] {
-    if (this.sourceIndex) return this.sourceIndex;
-    const roots = (process.env.NS_DEVTOOLS_JAVA_SOURCES ?? '').split(path.delimiter).filter(Boolean);
-    const sdkSources = path.join(os.homedir(), 'Library', 'Android', 'sdk', 'sources');
-    const files: string[] = [];
-    const walk = (dir: string, depth: number) => {
-      if (depth > 20) return;
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
-      for (const entry of entries) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full, depth + 1);
-        else if (/\.(java|kt)$/.test(entry.name)) files.push(full);
-      }
-    };
-    for (const root of [...roots, sdkSources]) walk(root, 0);
-    this.sourceIndex = files;
-    return files;
+  private announce(script: Script): void {
+    if (!this.enabled) return;
+    const lines = script.text.split('\n');
+    this.send({
+      method: 'Debugger.scriptParsed',
+      params: {
+        scriptId: script.scriptId,
+        url: script.url,
+        startLine: 0,
+        startColumn: 0,
+        endLine: lines.length - 1,
+        endColumn: lines[lines.length - 1].length,
+        executionContextId: 0,
+        hash: script.scriptId,
+        isLiveEdit: false,
+        sourceMapURL: '',
+        hasSourceURL: false,
+        isModule: false,
+        length: script.text.length,
+        scriptLanguage: 'JavaScript',
+      },
+      sessionId: this.sessionId,
+    });
   }
 
   private async setBreakpoint(params: { url?: string; lineNumber: number }): Promise<unknown> {
-    const breakpointId = `java:${params.url}:${params.lineNumber}`;
-    const script = params.url ? this.scriptsByUrl.get(params.url) : undefined;
-    if (!script) return { breakpointId, locations: [] };
-    const line = params.lineNumber + 1;
-    const requests: number[] = [];
-    for (const [classId] of [...this.classNames].filter(([id]) => id !== undefined)) {
-      if ((await this.scriptFor(classId)).url !== script.url) continue;
-      for (const method of await this.client.methods(classId)) {
-        const table = await this.client.lineTable(classId, method.methodId);
-        const entry = table?.lines.find((l) => l.line === line);
-        if (!entry) continue;
-        requests.push(await this.client.setBreakpoint({ typeTag: 1, classId, methodId: method.methodId, index: entry.index }));
-      }
+    const breakpointId = `java-bp:${this.nextBreakpoint++}`;
+    const url = params.url ?? '';
+    if (!parseJavaSourceUrl(url)) return { breakpointId, locations: [] };
+    const breakpoint: Breakpoint = { url, line: params.lineNumber + 1, requests: new Set(), boundAt: new Set() };
+    this.breakpoints.set(breakpointId, breakpoint);
+    const watch = await this.watch(url);
+    for (const classId of watch.classes) await this.bind(breakpoint, classId);
+    const location = { scriptId: this.scriptForUrl(url).scriptId, lineNumber: params.lineNumber, columnNumber: 0 };
+    return { breakpointId, locations: breakpoint.requests.size ? [location] : [] };
+  }
+
+  private async removeBreakpoint(breakpointId: string): Promise<void> {
+    const breakpoint = this.breakpoints.get(breakpointId);
+    if (!breakpoint) return;
+    this.breakpoints.delete(breakpointId);
+    for (const request of breakpoint.requests) await this.client.clearRequest(EventKind.BREAKPOINT, request).catch(() => undefined);
+    if ([...this.breakpoints.values()].some((other) => other.url === breakpoint.url)) return;
+    const pending = this.watches.get(breakpoint.url);
+    this.watches.delete(breakpoint.url);
+    const watch = await pending?.catch(() => null);
+    for (const request of watch?.requests ?? []) {
+      this.watchesByRequest.delete(request);
+      await this.client.clearRequest(EventKind.CLASS_PREPARE, request).catch(() => undefined);
     }
-    this.breakpoints.set(breakpointId, requests);
-    return { breakpointId, locations: requests.length ? [{ scriptId: script.scriptId, lineNumber: params.lineNumber, columnNumber: 0 }] : [] };
+  }
+
+  /**
+   * Starts following a file's classes: those loaded now, and through CLASS_PREPARE those that load
+   * later, including nested, anonymous and Kotlin facade classes, which share its `SourceFile`.
+   */
+  private watch(url: string): Promise<Watch> {
+    let pending = this.watches.get(url);
+    if (!pending) {
+      pending = this.createWatch(url);
+      this.watches.set(url, pending);
+      pending.catch(() => this.watches.delete(url));
+    }
+    return pending;
+  }
+
+  private async createWatch(url: string): Promise<Watch> {
+    const { packagePath, sourceName } = parseJavaSourceUrl(url)!;
+    const pattern = packagePattern(packagePath);
+    const watch: Watch = { url, packagePath, requests: [], classes: new Set() };
+    // Armed before listing loaded classes, so that none prepares unseen in between.
+    const request = await this.client.setClassPrepare(pattern, sourceName).catch(() => this.client.setClassPrepare(pattern, null));
+    watch.requests.push(request);
+    this.watchesByRequest.set(request, url);
+    for (const info of await this.client.allClasses()) {
+      if (!(info.status & CLASS_PREPARED) || !isInPackage(info.signature, packagePath)) continue;
+      this.classNames.set(info.typeId, info.signature);
+      if ((await this.classInfo(info.typeId).catch(() => null))?.url === url) watch.classes.add(info.typeId);
+    }
+    return watch;
+  }
+
+  /** Sets JDWP breakpoints at the first code index of the breakpoint's line in each method of the class. */
+  private async bind(breakpoint: Breakpoint, classId: bigint): Promise<void> {
+    for (const [methodId, method] of await this.methodLines(classId)) {
+      let first: bigint | null = null;
+      for (const entry of method.lines) {
+        if (entry.url === breakpoint.url && entry.line === breakpoint.line && (first === null || entry.index < first)) first = entry.index;
+      }
+      if (first === null) continue;
+      const key = `${classId}:${methodId}:${first}`;
+      if (breakpoint.boundAt.has(key)) continue;
+      breakpoint.boundAt.add(key);
+      breakpoint.requests.add(await this.client.setBreakpoint({ typeTag: 1, classId, methodId, index: first }));
+    }
   }
 
   private handle_(handle: Handle): string {
@@ -431,14 +590,10 @@ export class JavaTarget implements ExtraTarget {
   }
 }
 
-function lineFor(lines: { index: bigint; line: number }[], index: bigint): number {
-  let best = 0;
-  let bestIndex = -1n;
+function lineAt(lines: MappedLine[], index: bigint): MappedLine | null {
+  let best: MappedLine | null = null;
   for (const entry of lines) {
-    if (entry.index <= index && entry.index >= bestIndex) {
-      best = entry.line;
-      bestIndex = entry.index;
-    }
+    if (entry.index <= index && (best === null || entry.index >= best.index)) best = entry;
   }
   return best;
 }

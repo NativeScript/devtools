@@ -13,7 +13,7 @@ export const EventKind = { SINGLE_STEP: 1, BREAKPOINT: 2, CLASS_PREPARE: 8, VM_D
 export const SuspendPolicy = { NONE: 0, EVENT_THREAD: 1, ALL: 2 } as const;
 export const StepDepth = { INTO: 0, OVER: 1, OUT: 2 } as const;
 
-export const ErrorCode = { ABSENT_INFORMATION: 101, NATIVE_METHOD: 511, THREAD_NOT_SUSPENDED: 13 } as const;
+export const ErrorCode = { ABSENT_INFORMATION: 101, NATIVE_METHOD: 511, THREAD_NOT_SUSPENDED: 13, NOT_IMPLEMENTED: 99 } as const;
 
 export class JdwpError extends Error {
   readonly code: number;
@@ -48,6 +48,9 @@ export interface JdwpEvent {
   requestId: number;
   thread?: bigint;
   location?: Location;
+  /** CLASS_PREPARE: the prepared class. */
+  classId?: bigint;
+  signature?: string;
 }
 
 export class Reader {
@@ -241,6 +244,15 @@ export class JdwpClient {
         case EventKind.BREAKPOINT:
           events.push({ kind, requestId, thread: r.objectId(), location: r.location() });
           break;
+        case EventKind.CLASS_PREPARE: {
+          const thread = r.objectId();
+          r.u8();
+          const classId = r.refTypeId();
+          const signature = r.string();
+          r.i32();
+          events.push({ kind, requestId, thread, classId, signature });
+          break;
+        }
         case EventKind.VM_DEATH:
           events.push({ kind, requestId });
           break;
@@ -297,6 +309,15 @@ export class JdwpClient {
       return (await this.command(2, 7, this.writer().refTypeId(refType).build(), 'ReferenceType.SourceFile')).string();
     } catch (error) {
       if (error instanceof JdwpError && error.code === ErrorCode.ABSENT_INFORMATION) return null;
+      throw error;
+    }
+  }
+  /** The class's SMAP, or null when it has none. */
+  async sourceDebugExtension(refType: bigint): Promise<string | null> {
+    try {
+      return (await this.command(2, 12, this.writer().refTypeId(refType).build(), 'ReferenceType.SourceDebugExtension')).string();
+    } catch (error) {
+      if (error instanceof JdwpError && (error.code === ErrorCode.ABSENT_INFORMATION || error.code === ErrorCode.NOT_IMPLEMENTED)) return null;
       throw error;
     }
   }
@@ -390,6 +411,17 @@ export class JdwpClient {
     const w = this.writer().u8(EventKind.BREAKPOINT).u8(SuspendPolicy.EVENT_THREAD).i32(1);
     w.u8(7).location(location);
     return (await this.command(15, 1, w.build(), 'EventRequest.Set(breakpoint)')).i32();
+  }
+  /**
+   * Reports classes as they are prepared, suspending the preparing thread until it is resumed.
+   * Both filters must match; `sourceName` is JDWP's SourceNameMatch, which matches the `SourceFile`.
+   */
+  async setClassPrepare(classPattern: string | null, sourceName: string | null): Promise<number> {
+    const modifiers = (classPattern ? 1 : 0) + (sourceName ? 1 : 0);
+    const w = this.writer().u8(EventKind.CLASS_PREPARE).u8(SuspendPolicy.EVENT_THREAD).i32(modifiers);
+    if (classPattern) w.u8(5).string(classPattern);
+    if (sourceName) w.u8(12).string(sourceName);
+    return (await this.command(15, 1, w.build(), 'EventRequest.Set(class prepare)')).i32();
   }
   async clearRequest(kind: number, requestId: number): Promise<void> {
     await this.command(15, 2, this.writer().u8(kind).i32(requestId).build(), 'EventRequest.Clear');
