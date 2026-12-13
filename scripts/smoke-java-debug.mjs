@@ -3,8 +3,15 @@
 // pauses the main thread with Java frames and scopes, and resumes with the app still working.
 //
 //   node scripts/smoke-java-debug.mjs --serial <adb serial> --app <package>
+//
+// With --user-sources, checks the app's own Java and Kotlin instead: the project's files are
+// listed before any stop, and breakpoints set from the frontend before their classes load hit
+// when JS calls them. It restarts the app so those classes aren't loaded yet. The project must
+// contain the demo classes the checks call (see docs/native-debugging.md):
+//
+//   node scripts/smoke-java-debug.mjs --serial <adb serial> --app <package> --user-sources --project <dir>
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { _electron as electron } from 'playwright-core';
@@ -15,18 +22,28 @@ const { values } = parseArgs({
     app: { type: 'string' },
     out: { type: 'string', default: 'smoke-output' },
     port: { type: 'string', default: '9512' },
+    'user-sources': { type: 'boolean', default: false },
+    project: { type: 'string' },
   },
 });
 const { serial, port } = values;
 const appId = values.app;
-if (!serial || !appId) {
-  console.error('usage: smoke-java-debug.mjs --serial <adb serial> --app <package>');
+const userSources = values['user-sources'];
+if (!serial || !appId || (userSources && !values.project)) {
+  console.error('usage: smoke-java-debug.mjs --serial <adb serial> --app <package> [--user-sources --project <dir>]');
   process.exit(2);
 }
 const out = path.resolve(values.out);
 mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { maxBuffer: 1 << 28 });
+const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
+const pidOf = () => {
+  try {
+    return adb('shell', 'pidof', appId).toString().trim();
+  } catch {
+    return '';
+  }
+};
 
 let failures = 0;
 function check(condition, message) {
@@ -48,29 +65,50 @@ const inDevTools = (devtools, fn, arg) =>
     [fn.toString(), arg],
   );
 
-if (!adb('shell', 'pidof', appId).toString().trim()) {
-  adb('shell', 'am', 'start', '-n', `${appId}/com.tns.NativeScriptActivity`);
-  await sleep(6000);
+if (userSources) adb('shell', 'am', 'force-stop', appId);
+// Android freezes cached apps, which stops their JS inspector from answering; launching brings
+// the app to the foreground either way.
+adb('shell', 'monkey', '-p', appId, '-c', 'android.intent.category.LAUNCHER', '1');
+for (let i = 0; i < 20 && !pidOf(); i++) await sleep(500);
+await sleep(userSources ? 5000 : 1000);
+const userData = path.join(out, userSources ? 'java-user-sources-data' : 'java-user-data');
+// Breakpoints persist in the profile; a run must not inherit the last one's.
+if (userSources) rmSync(userData, { recursive: true, force: true });
+const env = { ...process.env, NS_DEVTOOLS_NATIVE_DEBUG: '1', NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: userData };
+if (userSources) {
+  env.NS_DEVTOOLS_PROJECT_DIR = path.resolve(values.project);
+  delete env.NS_DEVTOOLS_JAVA_SOURCES;
+} else {
+  env.NS_DEVTOOLS_JAVA_SOURCES ??= path.join(process.env.HOME, 'projects/scratch/ns-devtools-ng-app/platforms/android/app/src');
 }
-const app = await electron.launch({
-  args: ['.'],
-  env: {
-    ...process.env,
-    NS_DEVTOOLS_NATIVE_DEBUG: '1',
-    NS_DEVTOOLS_JAVA_SOURCES: process.env.NS_DEVTOOLS_JAVA_SOURCES ?? path.join(process.env.HOME, 'projects/scratch/ns-devtools-ng-app/platforms/android/app/src'), NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'java-user-data') },
-});
+const app = await electron.launch({ args: ['.'], env });
+const launchedAt = Date.now();
 app.process().stdout.on('data', (chunk) => {
-  for (const line of chunk.toString().split('\n')) if (line.startsWith('[proxy]')) console.log(line);
+  for (const line of chunk.toString().split('\n')) if (line.startsWith('[proxy]')) console.log(`${line} (+${((Date.now() - launchedAt) / 1000).toFixed(1)} s)`);
 });
+const screenshots = [];
 try {
   const launcher = await app.firstWindow();
   const row = launcher.locator(`li[data-target-id="android:${serial}:${appId}"]`);
   await row.waitFor({ timeout: 20000 });
   const [devtools] = await Promise.all([app.waitForEvent('window'), row.locator('button').click()]);
+  const openedAt = Date.now();
   await devtools.waitForLoadState('domcontentloaded');
   await devtools.setViewportSize?.({ width: 1400, height: 900 }).catch(() => undefined);
-  await sleep(6000);
+  if (userSources) await userSourceChecks(devtools, openedAt);
+  else await runtimeChecks(devtools);
+} finally {
+  const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)]);
+  if (!closed) {
+    app.process().kill('SIGKILL');
+    process.exitCode = 1;
+  }
+}
+console.log(`\n${failures ? `${failures} FAILED` : 'all passed'}; screenshots ${screenshots.join(', ')}`);
+if (failures) process.exitCode = 1;
 
+async function runtimeChecks(devtools) {
+  await sleep(6000);
   const targets = await inDevTools(devtools, ({ manager }) => manager.targets().map((t) => `${t.type()}:${t.name()}`));
   check(targets.includes('worker:Java (main)'), `the Java target is listed (${targets.join(', ')})`);
 
@@ -127,6 +165,7 @@ try {
   await devtools.getByText('this', { exact: true }).first().click().catch(() => undefined);
   await sleep(1500);
   await devtools.screenshot({ path: path.join(out, 'java-debug.png') });
+  screenshots.push(path.join(out, 'java-debug.png'));
 
   const resumed = await inDevTools(devtools, async ({ SDK, java, page }) => {
     const debug = java.model(SDK.DebuggerModel.DebuggerModel);
@@ -213,12 +252,178 @@ try {
     new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
   ]));
   check(alive === 42, `the app keeps working after the breakpoint is removed (${alive})`);
-} finally {
-  const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)]);
-  if (!closed) {
-    app.process().kill('SIGKILL');
-    process.exitCode = 1;
-  }
 }
-console.log(`\n${failures ? `${failures} FAILED` : 'all passed'}; screenshot ${path.join(out, 'java-debug.png')}`);
-if (failures) process.exitCode = 1;
+
+async function userSourceChecks(devtools, openedAt) {
+  const greeter = 'java://com/example/nsdebug/Greeter.java';
+  const counter = 'java://com/example/nsdebug/Counter.kt';
+
+  let listed = null;
+  while (Date.now() - openedAt < 20000) {
+    listed = await inDevTools(devtools, async ({ SDK, java }, urls) => {
+      if (!java) return null;
+      const Workspace = await import('./models/workspace/workspace.js');
+      const scripts = java.model(SDK.DebuggerModel.DebuggerModel).scripts();
+      const files = [];
+      for (const url of urls) {
+        const script = scripts.find((s) => s.sourceURL === url);
+        if (!script) return null;
+        const text = (await script.requestContentData()).text;
+        files.push({ url, inWorkspace: Boolean(Workspace.Workspace.WorkspaceImpl.instance().uiSourceCodeForURL(url)), firstLine: text.split('\n')[0] });
+      }
+      return { count: scripts.length, files, paused: java.model(SDK.DebuggerModel.DebuggerModel).isPaused() };
+    }, [greeter, counter]).catch(() => null);
+    if (listed) break;
+    await sleep(250);
+  }
+  const listedAfter = Date.now() - openedAt;
+  check(
+    listed?.files.every((f) => f.inWorkspace && f.firstLine.startsWith('package com.example.nsdebug')) && !listed.paused,
+    `the app's Java and Kotlin files are in Sources from disk, without a stop, ${listedAfter} ms after opening (${listed?.count} scripts: ${listed?.files.map((f) => f.url).join(', ')})`,
+  );
+  if (!listed) return;
+
+  await inDevTools(devtools, async ({ UI }) => UI.ViewManager.ViewManager.instance().showView('sources'));
+  await sleep(1000);
+  // The NativeScript frontend has no Page navigator, so the files are shown through Quick Open.
+  await devtools.keyboard.press(process.platform === 'darwin' ? 'Meta+P' : 'Control+P');
+  await sleep(500);
+  await devtools.keyboard.type('nsdebug');
+  await sleep(1000);
+  const quickOpen = path.join(out, 'java-user-sources-listed.png');
+  await devtools.screenshot({ path: quickOpen });
+  screenshots.push(quickOpen);
+  await devtools.keyboard.press('Escape');
+
+  const specs = [
+    { key: 'greet', url: greeter, line: 13 },
+    { key: 'anonymous', url: greeter, line: 18 },
+    { key: 'kotlin', url: counter, line: 7 },
+    { key: 'inlined', url: counter, line: 27 },
+  ];
+  const set = await inDevTools(devtools, async ({ SDK, UI, java }, specs) => {
+    const Workspace = await import('./models/workspace/workspace.js');
+    const Breakpoints = await import('./models/breakpoints/breakpoints.js');
+    const debug = java.model(SDK.DebuggerModel.DebuggerModel);
+    const agent = java.debuggerAgent();
+    window.__set = [];
+    window.__resolved = [];
+    const setByUrl = agent.invoke_setBreakpointByUrl.bind(agent);
+    agent.invoke_setBreakpointByUrl = async (params) => {
+      const started = performance.now();
+      const response = await setByUrl(params);
+      window.__set.push({ id: response.breakpointId, line: params.lineNumber + 1, locations: response.locations?.length ?? -1, ms: Math.round(performance.now() - started) });
+      return response;
+    };
+    const resolved = debug.breakpointResolved.bind(debug);
+    debug.breakpointResolved = (id, location) => {
+      window.__resolved.push({ id, line: location.lineNumber + 1 });
+      resolved(id, location);
+    };
+    window.__pause = (ms) => new Promise((resolve) => {
+      const done = (value) => { debug.removeEventListener(SDK.DebuggerModel.Events.DebuggerPaused, listener); clearTimeout(timer); resolve(value); };
+      const listener = () => done(true);
+      const timer = setTimeout(() => done(false), ms);
+      debug.addEventListener(SDK.DebuggerModel.Events.DebuggerPaused, listener);
+    });
+    window.__top = async () => {
+      const details = debug.debuggerPausedDetails();
+      const frames = details.callFrames;
+      UI.Context.Context.instance().setFlavor(SDK.Target.Target, java);
+      debug.setSelectedCallFrame(frames[0]);
+      const { properties } = await frames[0].scopeChain()[0].object().getAllProperties(false, false);
+      return {
+        hitBreakpoints: details.breakpointIds,
+        url: frames[0].script.sourceURL,
+        line: frames[0].location().lineNumber + 1,
+        frames: frames.slice(0, 3).map((f) => `${f.functionName} ${f.script.sourceURL.split('/').pop()}:${f.location().lineNumber + 1}`),
+        locals: properties.map((p) => `${p.name}=${p.value?.description ?? p.value?.value}`),
+      };
+    };
+    const manager = Breakpoints.BreakpointManager.BreakpointManager.instance();
+    window.__breakpoints = {};
+    for (const { key, url, line } of specs) {
+      const uiSourceCode = Workspace.Workspace.WorkspaceImpl.instance().uiSourceCodeForURL(url);
+      window.__breakpoints[key] = await manager.setBreakpoint(uiSourceCode, line - 1, 0, '', true, false, 'USER_ACTION');
+    }
+    for (let i = 0; i < 40 && window.__set.length < specs.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    return window.__set;
+  }, specs);
+  check(
+    set.length === specs.length && set.every((s) => s.locations === 0),
+    `breakpoints set from the frontend before their classes load are pending (${set.map((s) => `${s.line}: ${s.locations} locations in ${s.ms} ms`).join(', ')})`,
+  );
+
+  // The JS call blocks while Java is paused, so it is only awaited after the last stop.
+  const call = (expression) => inDevTools(devtools, async ({ page }, expression) => {
+    const started = performance.now();
+    const pause = window.__pause(10000);
+    window.__value = page.runtimeAgent().invoke_evaluate({ expression, returnByValue: true }).then((r) => r.result?.value ?? r.exceptionDetails?.exception?.description);
+    return (await pause) ? { ms: Math.round(performance.now() - started), ...(await window.__top()) } : null;
+  }, expression);
+  // The breakpoint is also set on the page target, whose removal only completes once the main
+  // thread runs again, so removing it is not awaited.
+  const removeAndResume = (key, expectStop) => inDevTools(devtools, async ({ SDK, java }, [key, expectStop]) => {
+    void window.__breakpoints[key].remove(false);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const pause = window.__pause(expectStop ? 10000 : 1500);
+    java.model(SDK.DebuggerModel.DebuggerModel).resume();
+    if (await pause) return { stop: await window.__top() };
+    return { value: await Promise.race([window.__value, new Promise((resolve) => setTimeout(() => resolve('timeout'), 8000))]) };
+  }, [key, expectStop]);
+  const idOf = (line) => set.find((s) => s.line === line)?.id;
+
+  const greet = await call('new com.example.nsdebug.Greeter("smoke").greet(2)');
+  check(
+    greet?.url === greeter && greet.line === 13 && greet.hitBreakpoints.includes(idOf(13)) && ['times=2', 'i=0'].every((l) => greet.locals.includes(l)),
+    `a Java breakpoint hits when JS calls the class (${JSON.stringify(greet)})`,
+  );
+  const anonymous = await removeAndResume('greet', true);
+  check(
+    anonymous.stop?.url === greeter && anonymous.stop.line === 18 && anonymous.stop.frames[0].startsWith('Greeter$1.format'),
+    `removing it lets the loop run on, and a breakpoint in an anonymous class hits (${JSON.stringify(anonymous)})`,
+  );
+  const greeted = await removeAndResume('anonymous', false);
+  check(greeted.value === '[Hello, smoke!Hello, smoke!]', `the JS call returns after resume (${JSON.stringify(greeted)})`);
+
+  const kotlin = await call('com.example.nsdebug.CounterKt.describe(3)');
+  check(
+    kotlin?.url === counter && kotlin.line === 7 && kotlin.hitBreakpoints.includes(idOf(7)) && kotlin.locals.some((l) => l.startsWith('total=')),
+    `a Kotlin breakpoint hits, with locals (${JSON.stringify(kotlin)})`,
+  );
+  try {
+    await devtools.getByRole('tab', { name: 'Page' }).first().click({ timeout: 2000 });
+    for (const folder of ['com', 'example', 'nsdebug']) {
+      await devtools.getByRole('treeitem', { name: folder }).first().click({ timeout: 2000 });
+      await devtools.keyboard.press('ArrowRight');
+      await sleep(300);
+    }
+  } catch (error) {
+    console.log(`info - couldn't expand the Page tree: ${error.message.split('\n')[0]}`);
+  }
+  await sleep(1500);
+  const screenshot = path.join(out, 'java-user-sources-kotlin.png');
+  await devtools.screenshot({ path: screenshot });
+  screenshots.push(screenshot);
+  const inlined = await removeAndResume('kotlin', true);
+  check(
+    inlined.stop?.line === 27 && inlined.stop.frames[1] === 'Counter.sum Counter.kt:22',
+    `a frame in inlined Kotlin code maps through the SMAP to the inline function's line (${JSON.stringify(inlined)})`,
+  );
+  const described = await removeAndResume('inlined', false);
+  check(described.value === 'Counter: 6', `the Kotlin call returns after resume (${JSON.stringify(described)})`);
+
+  const resolved = await inDevTools(devtools, () => window.__resolved);
+  check(
+    specs.every(({ line }) => resolved.some((r) => r.id === idOf(line) && r.line === line)),
+    `each breakpoint was resolved as its class loaded (${JSON.stringify(resolved)})`,
+  );
+  const alive = await inDevTools(devtools, async ({ SDK, java, page }) => ({
+    paused: java.model(SDK.DebuggerModel.DebuggerModel).isPaused(),
+    value: await Promise.race([
+      page.runtimeAgent().invoke_evaluate({ expression: '6 * 7', returnByValue: true }).then((r) => r.result?.value),
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
+    ]),
+  }));
+  check(!alive.paused && alive.value === 42, `the app and its JS keep working (${JSON.stringify(alive)})`);
+}
