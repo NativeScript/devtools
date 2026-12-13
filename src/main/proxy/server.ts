@@ -1,8 +1,9 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Target } from '../../shared/types.ts';
+import type { ManualConnectionRequest, Target } from '../../shared/types.ts';
 import { devtoolsFrontendUrl } from '../frontend.ts';
+import type { LauncherActions } from '../shell.ts';
 import type { TargetRegistry } from '../targets/registry.ts';
 import { serveStaticFile } from './static-files.ts';
 import { TabSession } from './tab-session.ts';
@@ -14,6 +15,8 @@ const TAB_PATH = '/tab/';
 const FRONTEND_PATH = '/frontend/';
 /** Loaded by the frontend's Angular panel, from the same origin so it can postMessage freely. */
 const ANGULAR_DEVTOOLS_PATH = '/angular-devtools/';
+const LAUNCHER_PATH = '/launcher/';
+const MAX_API_BODY_BYTES = 64 * 1024;
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 /**
  * Besides these and our own origin (the frontend we serve), anything could be a web page in the
@@ -38,6 +41,12 @@ export interface ProxyOptions {
   frontendDist: string | null;
   /** Directory of the Angular DevTools UI build, served under /angular-devtools/. */
   angularDevtoolsDist: string | null;
+  /** Serves the launcher UI under /launcher/ and its HTTP API under /api/. */
+  launcher?: {
+    /** Built launcher (`out/renderer`); null when it has not been built. */
+    root: string | null;
+    actions: LauncherActions;
+  };
 }
 
 /**
@@ -79,6 +88,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       return;
     }
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+    if (options.launcher && (await handleLauncherRequest(request, response, pathname, options.launcher))) return;
     for (const [prefix, root] of staticRoots) {
       if (pathname.startsWith(prefix)) {
         await serveStaticFile(root, pathname.slice(prefix.length), response);
@@ -98,6 +108,62 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
       response.writeHead(404).end();
     }
   });
+
+  const handleLauncherRequest = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    pathname: string,
+    launcher: NonNullable<ProxyOptions['launcher']>,
+  ): Promise<boolean> => {
+    if (pathname === '/') {
+      response.writeHead(302, { Location: LAUNCHER_PATH }).end();
+      return true;
+    }
+    if (pathname.startsWith(LAUNCHER_PATH)) {
+      if (!launcher.root) {
+        response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        response.end('The launcher UI has not been built. Run `npm run build`.\n');
+      } else {
+        await serveStaticFile(launcher.root, pathname.slice(LAUNCHER_PATH.length) || 'index.html', response);
+      }
+      return true;
+    }
+    if (!pathname.startsWith('/api/')) return false;
+
+    const reply = (status: number, body: unknown) => {
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(body ?? {}));
+    };
+    const route = `${request.method} ${pathname}`;
+    // These open browser windows and connect to arbitrary endpoints, so like the inspector
+    // sockets they must not be reachable from other web pages.
+    if (request.method !== 'GET' && (!isAllowedOrigin(request.headers.origin) || !request.headers['content-type']?.startsWith('application/json'))) {
+      reply(403, { error: 'Forbidden' });
+      return true;
+    }
+    try {
+      if (route === 'GET /api/targets') {
+        reply(200, await launcher.actions.listTargets());
+      } else if (route === 'GET /api/proxy') {
+        reply(200, { port });
+      } else if (route === 'POST /api/targets/open') {
+        const { targetId } = (await readJson(request)) as { targetId?: unknown };
+        if (typeof targetId !== 'string') throw new Error('targetId is required');
+        reply(200, await launcher.actions.openTarget(targetId));
+      } else if (route === 'POST /api/manual') {
+        const body = (await readJson(request)) as Partial<ManualConnectionRequest>;
+        if (typeof body.input !== 'string' || (body.kind !== 'websocket' && body.kind !== 'ios-socket')) {
+          throw new Error('input and kind are required');
+        }
+        reply(200, await launcher.actions.connectManual({ input: body.input, kind: body.kind }));
+      } else {
+        reply(404, { error: 'Not found' });
+      }
+    } catch (error) {
+      reply(400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return true;
+  };
 
   server.on('clientError', (_error, socket) => socket.destroy());
 
@@ -170,6 +236,28 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
         server.closeAllConnections();
       }),
   };
+}
+
+function readJson(request: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => {
+      body += chunk;
+      if (body.length > MAX_API_BODY_BYTES) {
+        reject(new Error('Request body too large'));
+        request.destroy();
+      }
+    });
+    request.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    request.on('error', reject);
+  });
 }
 
 function isLocalHost(hostHeader: string | undefined): boolean {

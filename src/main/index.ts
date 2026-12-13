@@ -1,15 +1,12 @@
 import path from 'node:path';
 import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { existsSync } from 'node:fs';
 import type { ManualConnectionRequest } from '../shared/types.ts';
 import { DevtoolsWindows } from './devtools-windows.ts';
 import { delay } from './exec.ts';
 import { resolveAngularDevtoolsDist, resolveFrontendDist } from './frontend.ts';
 import { startProxyServer, type ProxyServer } from './proxy/server.ts';
-import { AndroidProvider } from './targets/android.ts';
-import { IosSimulatorProvider } from './targets/ios-simulator.ts';
-import { ManualProvider, resolveManualEndpoint } from './targets/manual.ts';
-import { TargetRegistry } from './targets/registry.ts';
-import { simCaptureBinary } from './screencast/sim-capture.ts';
+import { createShell } from './shell.ts';
 
 const POLL_INTERVAL_MS = 2000;
 const DEFAULT_PROXY_PORT = 9339;
@@ -33,12 +30,9 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 async function main(): Promise<void> {
-  const manual = new ManualProvider();
-  const registry = new TargetRegistry([
-    new IosSimulatorProvider({ simCaptureBinary: simCaptureBinary(app.getAppPath()) }),
-    new AndroidProvider(),
-    manual,
-  ]);
+  const { registry, actions } = createShell(app.getAppPath(), (target) => {
+    devtools!.open(target);
+  });
   let launcher: BrowserWindow | null = null;
   let proxy: ProxyServer | null = null;
   let devtools: DevtoolsWindows | null = null;
@@ -73,28 +67,22 @@ async function main(): Promise<void> {
   await app.whenReady();
 
   const frontendDist = resolveFrontendDist(app.getAppPath());
+  const launcherRoot = path.join(import.meta.dirname, '../renderer');
   proxy = await startProxyServer(registry, {
     preferredPort: Number(process.env.NS_DEVTOOLS_PORT) || DEFAULT_PROXY_PORT,
     logTraffic: process.env.NS_DEVTOOLS_LOG_CDP === '1',
     frontendDist,
     angularDevtoolsDist: resolveAngularDevtoolsDist(app.getAppPath()),
+    launcher: { root: existsSync(path.join(launcherRoot, 'index.html')) ? launcherRoot : null, actions },
   });
   console.log(`[proxy] listening on http://127.0.0.1:${proxy.port}/json/list`);
   console.log(`[proxy] frontend: ${frontendDist ?? "Electron's bundled DevTools"}`);
   devtools = new DevtoolsWindows(proxy.frontendUrl);
 
-  ipcMain.handle('targets:list', () => registry.refresh());
+  ipcMain.handle('targets:list', () => actions.listTargets());
   ipcMain.handle('proxy:info', () => ({ port: proxy!.port }));
-  ipcMain.handle('targets:open', async (_event, targetId: string) => {
-    const target = await registry.get(targetId);
-    if (!target) throw new Error('That app is no longer running');
-    devtools!.open(target);
-  });
-  ipcMain.handle('manual:connect', async (_event, request: ManualConnectionRequest) => {
-    const target = manual.add(await resolveManualEndpoint(request));
-    await registry.refresh();
-    devtools!.open(target);
-  });
+  ipcMain.handle('targets:open', (_event, targetId: string) => actions.openTarget(targetId));
+  ipcMain.handle('manual:connect', (_event, request: ManualConnectionRequest) => actions.connectManual(request));
   registry.onChange((targets) => {
     if (launcher && !launcher.isDestroyed()) launcher.webContents.send('targets:changed', targets);
   });
