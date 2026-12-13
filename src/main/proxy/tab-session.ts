@@ -7,6 +7,7 @@ import { ScreencastRelay } from '../screencast/relay.ts';
 import type { ScreencastOptions } from '../screencast/source.ts';
 import type { Channel } from './channel.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
+import { AppStorage } from './storage.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
@@ -58,6 +59,7 @@ export class TabSession {
   /** The session that asked for native logs, until it disables them or detaches. */
   private nativeLogsSession: string | null = null;
   private nativeLogs: NativeLogStream | null = null;
+  private storage: AppStorage | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -98,6 +100,10 @@ export class TabSession {
     }
     if (message.method === 'DOM.resolveNode') {
       void this.resolveNode(message);
+      return;
+    }
+    if (this.storage && AppStorage.handles(message.method)) {
+      void this.storage.handle(message.method!, message.params as Record<string, unknown>).then((body) => this.reply(message, body));
       return;
     }
     if (message.method === 'HeapProfiler.takeHeapSnapshot') {
@@ -338,6 +344,7 @@ export class TabSession {
       } catch {
         return;
       }
+      if (message.method === 'Runtime.bindingCalled' && this.storage?.onBindingCalled(message.params as { name?: string })) return;
       if (message.id !== undefined) {
         const proxyRequest = this.proxyRequests.get(message.id);
         if (proxyRequest) {
@@ -354,6 +361,11 @@ export class TabSession {
       });
     });
     channel.onClose((reason) => this.detach(sessionId, pageTargetId, reason));
+    this.storage = new AppStorage(
+      (method, params) => this.requestApp(method, params) as Promise<{ result?: unknown; error?: { message: string } }>,
+      (method, params) => this.send({ method, params, sessionId }),
+      this.targetId.split(':').pop() ?? this.targetId,
+    );
 
     this.send({
       method: 'Target.attachedToTarget',
@@ -373,6 +385,8 @@ export class TabSession {
     this.pending.clear();
     this.stopHostScreencast();
     this.stopNativeLogs();
+    this.storage?.dispose();
+    this.storage = null;
     for (const resolve of this.proxyRequests.values()) resolve({ error: { code: -32000, message: `Target closed: ${reason}` } });
     this.proxyRequests.clear();
     this.channel = null;
