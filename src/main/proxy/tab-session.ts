@@ -10,6 +10,7 @@ import { dropRuntimeHandleRoots } from './heap-snapshot.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 import { AppStorage } from './storage.ts';
 import type { ExtraTarget, ExtraTargetProvider } from './extra-target.ts';
+import { createNativeDebugTarget, type ExtraTarget as NativeDebugTarget } from '../native-debug/lldb-target.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
@@ -68,6 +69,7 @@ export class TabSession {
   private storage: AppStorage | null = null;
   private readonly extraTargetProvider: ExtraTargetProvider | undefined;
   private extraTargets = new Map<string, ExtraTarget>();
+  private nativeDebug: NativeDebugTarget | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
@@ -80,6 +82,7 @@ export class TabSession {
       this.closed = true;
       this.stopHostScreencast();
       this.stopNativeLogs();
+      this.nativeDebug?.dispose();
       this.channel?.close();
       for (const extra of this.extraTargets.values()) extra.close();
     });
@@ -102,6 +105,10 @@ export class TabSession {
     const extra = this.extraTargets.get(message.sessionId);
     if (extra) {
       extra.handle(message);
+      return;
+    }
+    if (this.nativeDebug && message.sessionId === this.nativeDebug.sessionId) {
+      this.nativeDebug.handle(message);
       return;
     }
     if (message.sessionId !== this.sessionId || !this.channel) {
@@ -417,6 +424,7 @@ export class TabSession {
       },
     });
     void this.attachExtraTargets(sessionId);
+    if (!this.nativeDebug?.active) this.nativeDebug = createNativeDebugTarget(this.targetId, (message) => this.send(message));
   }
 
   private async attachExtraTargets(pageSessionId: string): Promise<void> {
