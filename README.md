@@ -151,10 +151,11 @@ The Console also shows the app process's native log as `Log` entries (source `ot
 JS console output. The proxy answers `Log.enable` itself and, for the page session that sent it,
 follows:
 
-- **Android:** `adb logcat --pid=<pid> -v epoch`, from the start of the process. Lines tagged `JS`
-  are left out, since that is where the runtime writes `console.*`.
-- **iOS simulator:** `log stream --style ndjson --level debug --process <pid>` in the simulator.
-  Lines without a subsystem that start with `CONSOLE <LEVEL>` are left out, for the same reason.
+- **Android:** `adb logcat --pid=<pid> -T 150 -v epoch`, so the process's last 150 lines, then live.
+  Lines tagged `JS` are left out, since that is where the runtime writes `console.*`, as are the
+  inspector's own (`V8Inspector`, `{N}.v8-inspector`).
+- **iOS simulator:** `log stream --style ndjson --level debug --process <pid>` in the simulator,
+  live only. Lines without a subsystem that start with `CONSOLE <LEVEL>` are left out, for the same reason.
 
 The stream follows the process: an app restart re-attaches the page, and the new session's
 `Log.enable` starts a stream for the new pid. Lines are capped at 4000 characters and 200 per

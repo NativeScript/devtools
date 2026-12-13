@@ -29,6 +29,8 @@ test('parses logcat -v epoch lines into Log entries', () => {
 
 test('skips logcat lines the Console already shows, and non-entries', () => {
   assert.equal(parseLogcatLine('1797145084.956 16443 16443 I JS      : hello from console.log'), null);
+  assert.equal(parseLogcatLine('1797145084.956 16443 16443 D V8Inspector: onOpen: ThreadID:  2'), null);
+  assert.equal(parseLogcatLine('1797145084.956 16443 16443 D {N}.v8-inspector: http request for /'), null);
   assert.equal(parseLogcatLine('--------- beginning of main'), null);
   assert.equal(parseLogcatLine(''), null);
 });
