@@ -10,7 +10,6 @@ import { dropRuntimeHandleRoots } from './heap-snapshot.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 import { AppStorage } from './storage.ts';
 import type { ExtraTarget, ExtraTargetProvider } from './extra-target.ts';
-import { createNativeDebugTarget, type ExtraTarget as NativeDebugTarget } from '../native-debug/lldb-target.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
@@ -69,7 +68,9 @@ export class TabSession {
   private storage: AppStorage | null = null;
   private readonly extraTargetProvider: ExtraTargetProvider | undefined;
   private extraTargets = new Map<string, ExtraTarget>();
-  private nativeDebug: NativeDebugTarget | null = null;
+  private attachingExtraTargets = false;
+  /** Native debuggers attach only while the frontend asks for them; attaching stops the app briefly and locks out Xcode and Android Studio. */
+  private nativeDebugging = process.env.NS_DEVTOOLS_NATIVE_DEBUG === '1';
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
@@ -82,7 +83,6 @@ export class TabSession {
       this.closed = true;
       this.stopHostScreencast();
       this.stopNativeLogs();
-      this.nativeDebug?.dispose();
       this.channel?.close();
       for (const extra of this.extraTargets.values()) extra.close();
     });
@@ -105,10 +105,6 @@ export class TabSession {
     const extra = this.extraTargets.get(message.sessionId);
     if (extra) {
       extra.handle(message);
-      return;
-    }
-    if (this.nativeDebug && message.sessionId === this.nativeDebug.sessionId) {
-      this.nativeDebug.handle(message);
       return;
     }
     if (message.sessionId !== this.sessionId || !this.channel) {
@@ -316,6 +312,13 @@ export class TabSession {
 
   private handleTabCommand(message: CdpMessage): void {
     switch (message.method) {
+      case 'NativeScript.setNativeDebugging': {
+        this.nativeDebugging = (message.params as { enabled?: boolean } | undefined)?.enabled === true;
+        this.reply(message, { result: {} });
+        if (!this.nativeDebugging) for (const extra of [...this.extraTargets.values()]) extra.close();
+        else if (this.sessionId) void this.attachExtraTargets(this.sessionId);
+        return;
+      }
       case 'Target.setAutoAttach':
         this.reply(message, { result: {} });
         if (!this.autoAttach) {
@@ -430,17 +433,19 @@ export class TabSession {
       },
     });
     void this.attachExtraTargets(sessionId);
-    if (!this.nativeDebug?.active) this.nativeDebug = createNativeDebugTarget(this.targetId, (message) => this.send(message));
   }
 
   private async attachExtraTargets(pageSessionId: string): Promise<void> {
-    if (!this.extraTargetProvider) return;
-    const targets = await this.extraTargetProvider(this.targetId, (message) => this.send(message)).catch((error: Error) => {
-      console.log(`[proxy] ${this.targetId}: no extra targets (${error.message})`);
-      return [];
-    });
+    if (!this.extraTargetProvider || !this.nativeDebugging || this.extraTargets.size > 0 || this.attachingExtraTargets) return;
+    this.attachingExtraTargets = true;
+    const targets = await this.extraTargetProvider(this.targetId, (message) => this.send(message))
+      .catch((error: Error) => {
+        console.log(`[proxy] ${this.targetId}: no native debugger (${error.message})`);
+        return [];
+      })
+      .finally(() => (this.attachingExtraTargets = false));
     for (const extra of targets) {
-      if (this.closed || this.sessionId !== pageSessionId) {
+      if (this.closed || this.sessionId !== pageSessionId || !this.nativeDebugging) {
         extra.close();
         continue;
       }

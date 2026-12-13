@@ -7,7 +7,7 @@ import type { LauncherActions } from '../shell.ts';
 import type { TargetRegistry } from '../targets/registry.ts';
 import { serveStaticFile } from './static-files.ts';
 import { TabSession } from './tab-session.ts';
-import { javaTargets } from '../native-debug/java-target.ts';
+import { nativeTargets } from '../native-debug/native-targets.ts';
 
 /** Direct CDP passthrough: what /json/list advertises to other clients such as chrome://inspect. */
 const INSPECTOR_PATH = '/inspector/';
@@ -192,7 +192,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
           targetId,
           registry,
           options.logTraffic ? trafficLogger(targetId) : undefined,
-          process.env.NS_DEVTOOLS_JAVA_DEBUG ? javaTargets : undefined,
+          nativeTargets,
         );
       } else {
         bridge(frontend, targetId);

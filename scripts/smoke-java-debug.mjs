@@ -2,7 +2,7 @@
 // Java-over-JDWP prototype check: the "Java (main)" target shows up next to the JS page target,
 // pauses the main thread with Java frames and scopes, and resumes with the app still working.
 //
-//   NS_DEVTOOLS_JAVA_DEBUG=1 node scripts/smoke-java-debug.mjs --serial <adb serial> --app <package>
+//   node scripts/smoke-java-debug.mjs --serial <adb serial> --app <package>
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -56,7 +56,7 @@ const app = await electron.launch({
   args: ['.'],
   env: {
     ...process.env,
-    NS_DEVTOOLS_JAVA_DEBUG: '1',
+    NS_DEVTOOLS_NATIVE_DEBUG: '1',
     NS_DEVTOOLS_JAVA_SOURCES: process.env.NS_DEVTOOLS_JAVA_SOURCES ?? path.join(process.env.HOME, 'projects/scratch/ns-devtools-ng-app/platforms/android/app/src'), NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'java-user-data') },
 });
 app.process().stdout.on('data', (chunk) => {

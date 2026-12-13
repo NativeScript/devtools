@@ -35,7 +35,7 @@ const IDLE_CLASSES = ['Landroid/os/MessageQueue;'];
  * Exposes an Android app's JVM as a second debugger target over JDWP, so Java and Kotlin frames
  * of the main thread show up in the same DevTools window as the app's JavaScript.
  *
- * Opt in with `NS_DEVTOOLS_JAVA_DEBUG=1`; source roots for Java and Kotlin files go in
+ * Source roots for Java and Kotlin files go in
  * `NS_DEVTOOLS_JAVA_SOURCES` (path-delimited), otherwise Sources shows a placeholder.
  */
 export const javaTargets: ExtraTargetProvider = async (targetId, send) => {

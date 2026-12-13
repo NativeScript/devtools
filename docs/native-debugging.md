@@ -1,8 +1,6 @@
 # Debugging Objective-C, Swift and Java through these DevTools
 
-**It works: both platforms have a prototype that adds a native target next to the JS one in the same DevTools window.** On Android it is a Java target over JDWP. On the iOS simulator it is a native target over LLDB, using `lldb-dap`. Both are opt-in for now:
-- `NS_DEVTOOLS_JAVA_DEBUG=1` turns on Java debugging;
-- `NS_DEVTOOLS_NATIVE_DEBUG=1` turns on LLDB.
+**It works: both platforms have a prototype that adds a native target next to the JS one in the same DevTools window.** On Android it is a Java target over JDWP. On the iOS simulator it is a native target over LLDB, using `lldb-dap`. Both are off by default, because attaching stops the app briefly and locks Xcode and Android Studio out. The frontend turns them on and off with the tab-level command `NativeScript.setNativeDebugging { enabled }`; `NS_DEVTOOLS_NATIVE_DEBUG=1` turns them on from the start.
 
 Separately, every JS pause already shows the native stack under the JS frames: Java frames on Android, native frames on iOS. That is always on.
 

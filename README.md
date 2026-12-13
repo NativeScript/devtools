@@ -189,7 +189,7 @@ window reload:
 
 ### Java debugging (prototype, Android)
 
-With `NS_DEVTOOLS_JAVA_DEBUG=1`, an Android window gets a second debugger target, **Java (main)**,
+With native debugging on (`NS_DEVTOOLS_NATIVE_DEBUG=1`), an Android window gets a second debugger target, **Java (main)**,
 next to the JavaScript one. It shows up in Sources' Threads pane. The proxy forwards
 `jdwp:<pid>` with adb, speaks JDWP itself (`src/main/native-debug/jdwp.ts`), and translates
 between it and CDP (`java-target.ts`). TabSession only routes the extra session's commands to it.

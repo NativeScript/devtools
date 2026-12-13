@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { run } from '../exec.ts';
+import type { ExtraTarget, ExtraTargetProvider } from '../proxy/extra-target.ts';
 import { DapClient, type DapMessage } from './dap-client.ts';
 
 interface CdpMessage {
@@ -10,13 +11,6 @@ interface CdpMessage {
   params?: any;
   sessionId?: string;
   [key: string]: unknown;
-}
-
-export interface ExtraTarget {
-  readonly sessionId: string;
-  readonly active: boolean;
-  handle(message: CdpMessage): void;
-  dispose(): void;
 }
 
 const EXECUTION_CONTEXT_ID = 1;
@@ -62,19 +56,20 @@ async function findDsyms(dir: string, depth: number): Promise<string[]> {
 /**
  * Exposes LLDB, attached to an iOS simulator app, as a worker target that speaks just enough
  * CDP for the Sources panel: pause/resume/step, native call frames, scopes and variables, and
- * line breakpoints in native source files. Opt-in through `NS_DEVTOOLS_NATIVE_DEBUG=1`.
+ * line breakpoints in native source files.
  */
-export function createNativeDebugTarget(targetId: string, send: (message: CdpMessage) => void): ExtraTarget | null {
-  if (process.env.NS_DEVTOOLS_NATIVE_DEBUG !== '1') return null;
+export const lldbTargets: ExtraTargetProvider = async (targetId, send) => {
   const [platform, udid, bundleId] = targetId.split(':');
-  if (platform !== 'ios-simulator' || !udid || !bundleId) return null;
+  if (platform !== 'ios-simulator' || !udid || !bundleId) return [];
   const target = new LldbTarget(send);
-  void target.start(udid, bundleId).catch((error: Error) => {
-    console.log(`[lldb] ${targetId}: not attached (${error.message})`);
-    target.dispose();
-  });
-  return target;
-}
+  try {
+    await target.start(udid, bundleId);
+  } catch (error) {
+    target.close();
+    throw error;
+  }
+  return [target];
+};
 
 async function simulatorAppPid(udid: string, bundleId: string): Promise<number | null> {
   const { stdout } = await run('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list']);
@@ -113,13 +108,18 @@ class LldbTarget implements ExtraTarget {
   private queue: Promise<unknown> = Promise.resolve();
   private pauseRequested = false;
   private startupUntil = Number.POSITIVE_INFINITY;
+  private closeListeners: ((reason: string) => void)[] = [];
 
   constructor(send: (message: CdpMessage) => void) {
     this.send = send;
   }
 
-  get active(): boolean {
-    return !this.disposed;
+  get targetInfo() {
+    return { targetId: `lldb:${this.pid}`, type: 'worker', title: 'Native (LLDB)', url: `lldb://pid/${this.pid}` };
+  }
+
+  onClose(listener: (reason: string) => void): void {
+    this.closeListeners.push(listener);
   }
 
   async start(udid: string, bundleId: string): Promise<void> {
@@ -144,34 +144,16 @@ class LldbTarget implements ExtraTarget {
     // is resumed; lldb-dap normally resumes after configurationDone and this is then a no-op.
     this.startupUntil = Date.now() + STARTUP_GRACE_MS;
     await this.dap.request('continue', { threadId: 0 });
-    if (this.disposed) {
-      this.disposed = false;
-      this.dispose();
-      return;
-    }
+    if (this.disposed) throw new Error('closed while attaching');
     const { threads } = await this.dap.call('threads');
     this.mainThreadId = threads[0]?.id ?? null;
-    this.send({
-      method: 'Target.attachedToTarget',
-      params: {
-        sessionId: this.sessionId,
-        targetInfo: {
-          targetId: `lldb:${this.pid}`,
-          type: 'worker',
-          title: 'Native (LLDB)',
-          url: `lldb://pid/${this.pid}`,
-          attached: true,
-          canAccessOpener: false,
-        },
-        waitingForDebugger: false,
-      },
-    });
     console.log(`[lldb] attached to pid ${this.pid}`);
   }
 
-  dispose(): void {
+  close(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const listener of this.closeListeners) listener('closed');
     if (!this.dap) return;
     // Never leave the app stopped: detach resumes it.
     void this.dap.request('disconnect', { terminateDebuggee: false }).finally(() => this.dap.kill());
@@ -535,10 +517,7 @@ class LldbTarget implements ExtraTarget {
     if (this.disposed) return;
     this.disposed = true;
     console.log(`[lldb] detached from pid ${this.pid}: ${reason}`);
-    this.send({
-      method: 'Target.detachedFromTarget',
-      params: { sessionId: this.sessionId, targetId: `lldb:${this.pid}` },
-    });
+    for (const listener of this.closeListeners) listener(reason);
     this.dap.kill();
   }
 

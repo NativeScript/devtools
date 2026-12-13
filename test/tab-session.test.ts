@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
 import { ChannelBase, type Channel } from '../src/main/proxy/channel.ts';
+import type { ExtraTarget, ExtraTargetProvider } from '../src/main/proxy/extra-target.ts';
 import { TabSession } from '../src/main/proxy/tab-session.ts';
 import type { ScreencastFrame } from '../src/main/screencast/frames.ts';
 import type { ScreencastStream } from '../src/main/screencast/source.ts';
@@ -45,7 +46,11 @@ class FakeLogStream implements NativeLogStream {
 }
 
 async function setup(
-  options: { screencast?: (stopped: () => void) => ScreencastStream | null; logs?: () => NativeLogStream | null } = {},
+  options: {
+    screencast?: (stopped: () => void) => ScreencastStream | null;
+    logs?: () => NativeLogStream | null;
+    extraTargets?: ExtraTargetProvider;
+  } = {},
 ) {
   const apps: FakeApp[] = [];
   let running = true;
@@ -65,7 +70,7 @@ async function setup(
   } as unknown as TargetRegistry;
 
   const server = new WebSocketServer({ port: 0 });
-  server.on('connection', (socket) => new TabSession(socket, 'ios-simulator:sim:app', registry));
+  server.on('connection', (socket) => new TabSession(socket, 'ios-simulator:sim:app', registry, undefined, options.extraTargets));
   await new Promise((resolve) => server.once('listening', resolve));
   const frontend = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
   const received: Record<string, any>[] = [];
@@ -332,6 +337,49 @@ test('Log.enable succeeds without a native log source', async () => {
     const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
     send({ id: 2, method: 'Log.enable', sessionId });
     assert.deepEqual((await next((m) => m.id === 2)).result, {});
+  } finally {
+    close();
+  }
+});
+
+test('attaches native debugger targets only while the frontend asks for them', async () => {
+  let provided = 0;
+  const closed: string[] = [];
+  const provider: ExtraTargetProvider = async () => {
+    provided++;
+    const listeners: ((reason: string) => void)[] = [];
+    const target: ExtraTarget = {
+      sessionId: `native-${provided}`,
+      targetInfo: { targetId: `native-${provided}`, type: 'worker', title: 'Native', url: '' },
+      handle: () => {},
+      onClose: (listener) => listeners.push(listener),
+      close: () => {
+        closed.push(target.sessionId);
+        for (const listener of listeners) listener('closed');
+      },
+    };
+    return [target];
+  };
+  const { next, send, close } = await setup({ extraTargets: provider });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(provided, 0);
+
+    send({ id: 2, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
+    const native = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker');
+    assert.equal(native.params.sessionId, 'native-1');
+
+    send({ id: 3, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
+    await next((m) => m.id === 3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(provided, 1);
+
+    send({ id: 4, method: 'NativeScript.setNativeDebugging', params: { enabled: false } });
+    const detached = await next((m) => m.method === 'Target.detachedFromTarget' && m.params.sessionId === 'native-1');
+    assert.equal(detached.params.targetId, 'native-1');
+    assert.deepEqual(closed, ['native-1']);
   } finally {
     close();
   }
