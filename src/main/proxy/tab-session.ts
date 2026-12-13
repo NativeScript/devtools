@@ -48,6 +48,7 @@ export class TabSession {
   private screencast: ScreencastRelay | null = null;
   /** Set once the target turned out to have no host capture; the app then gets the commands. */
   private screencastOnApp = false;
+  private loggedUnpreparedSnapshot = false;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -85,7 +86,29 @@ export class TabSession {
       void this.resolveNode(message);
       return;
     }
+    if (message.method === 'HeapProfiler.takeHeapSnapshot') {
+      void this.prepareHeapSnapshot().then(() => this.forwardToApp(message));
+      return;
+    }
     this.forwardToApp(message);
+  }
+
+  /**
+   * Debug runtimes add their native objects to heap snapshots, but the walk that finds how
+   * native objects reference each other (and the GCs it needs first) can't run inside the
+   * snapshot itself, so it's armed just before. Runtimes without it get a plain snapshot.
+   */
+  private async prepareHeapSnapshot(): Promise<void> {
+    const response = await this.requestApp('Runtime.evaluate', {
+      expression: 'require("ns:runtime").prepareHeapSnapshot()',
+      returnByValue: true,
+      silent: true,
+    });
+    const { exceptionDetails } = (response.result ?? {}) as { exceptionDetails?: { exception?: { description?: string } } };
+    if (exceptionDetails && !this.loggedUnpreparedSnapshot) {
+      this.loggedUnpreparedSnapshot = true;
+      console.log(`[proxy] ${this.targetId}: heap snapshots without the native graph (${exceptionDetails.exception?.description?.split('\n')[0]})`);
+    }
   }
 
   /**
