@@ -26,6 +26,7 @@ interface Script {
 
 const ACC_STATIC = 0x0008;
 const MAX_ARRAY_ITEMS = 100;
+const MAX_FRAMES = 40;
 /** Placeholder sources need as many lines as the highest line a frame can stop on. */
 const PLACEHOLDER_LINES = 20000;
 const IDLE_CLASSES = ['Landroid/os/MessageQueue;'];
@@ -110,7 +111,10 @@ export class JavaTarget implements ExtraTarget {
   handle(message: CdpMessage): void {
     void this.dispatch(message).then(
       (result) => this.reply(message, { result: result ?? {} }),
-      (error: Error) => this.reply(message, { error: { code: -32000, message: error.message } }),
+      (error: Error) => {
+        if (process.env.NS_DEVTOOLS_LOG_CDP) console.log(`[proxy] java: ${message.method} failed: ${error.message}`);
+        this.reply(message, { error: { code: -32000, message: error.message } });
+      },
     );
   }
 
@@ -212,7 +216,7 @@ export class JavaTarget implements ExtraTarget {
 
   private async emitPaused(thread: bigint, reason: string, hitBreakpoints: string[] = []): Promise<void> {
     if (!this.enabled) return;
-    const frames = await this.client.frames(thread, 0, 40);
+    const frames = (await this.client.frames(thread)).slice(0, MAX_FRAMES);
     const callFrames = [];
     for (const [index, frame] of frames.entries()) {
       const { location } = frame;
@@ -353,7 +357,7 @@ export class JavaTarget implements ExtraTarget {
       const thisValue = await this.client.thisObject(thread, frameId).catch(() => null);
       if (thisValue && thisValue.value !== 0n) properties.push({ name: 'this', value: await this.remote(thisValue) });
       const table = await this.client.variableTable(location.classId, location.methodId);
-      const live = (table?.variables ?? []).filter((v) => v.codeIndex <= location.index && location.index < v.codeIndex + BigInt(v.length));
+      const live = (table?.variables ?? []).filter((v) => v.name !== 'this' && v.codeIndex <= location.index && location.index < v.codeIndex + BigInt(v.length));
       if (live.length) {
         const values = await this.client.frameValues(thread, frameId, live.map((v) => ({ slot: v.slot, tag: tagFor(v.signature) })));
         for (const [i, variable] of live.entries()) properties.push({ name: variable.name, value: await this.remote(values[i]) });
