@@ -64,6 +64,9 @@ export async function main(argv: string[]): Promise<void> {
           `chrome://inspect can still debug the app: add 127.0.0.1:${proxy!.port} under Configure.`,
       );
     }
+    // Browser windows can't be found and focused again, and a second frontend on the same app
+    // would contend for its single inspector connection.
+    if (proxy!.hasTabClient(target.id)) throw new Error(`DevTools is already open for ${target.appName}`);
     const url = proxy!.frontendUrl(target.id);
     if (!browser) {
       console.log(`[devtools] ${target.appName} (${target.deviceName}): open ${url} in a Chromium-based browser`);

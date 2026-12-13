@@ -30,6 +30,8 @@ export interface ProxyServer {
   tabWebSocketUrl(targetId: string): string;
   /** The DevTools URL for a target, on the served frontend when there is one. */
   frontendUrl(targetId: string): string;
+  /** Whether a DevTools frontend is connected to the target's tab endpoint. */
+  hasTabClient(targetId: string): boolean;
   close(): Promise<void>;
 }
 
@@ -57,6 +59,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
   const server = http.createServer();
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   let port = 0;
+  const tabClients = new Map<string, number>();
 
   const webSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${INSPECTOR_PATH}${encodeURIComponent(targetId)}`;
   const tabWebSocketUrl = (targetId: string) => `ws://127.0.0.1:${port}${TAB_PATH}${encodeURIComponent(targetId)}`;
@@ -177,6 +180,12 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
     const targetId = decodeURIComponent(pathname.slice(prefix.length));
     wss.handleUpgrade(request, socket, head, (frontend) => {
       if (prefix === TAB_PATH) {
+        tabClients.set(targetId, (tabClients.get(targetId) ?? 0) + 1);
+        frontend.on('close', () => {
+          const remaining = (tabClients.get(targetId) ?? 1) - 1;
+          if (remaining > 0) tabClients.set(targetId, remaining);
+          else tabClients.delete(targetId);
+        });
         new TabSession(frontend, targetId, registry, options.logTraffic ? trafficLogger(targetId) : undefined);
       } else {
         bridge(frontend, targetId);
@@ -229,6 +238,7 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
     webSocketUrl,
     tabWebSocketUrl,
     frontendUrl,
+    hasTabClient: (targetId) => tabClients.has(targetId),
     close: () =>
       new Promise((resolve) => {
         for (const client of wss.clients) client.terminate();

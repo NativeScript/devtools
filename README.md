@@ -51,8 +51,9 @@ The launcher talks to the shell over `/api/` (`GET /api/targets`, `POST /api/tar
 accepted from the proxy's own origin (or from clients that send no `Origin`, such as `curl`).
 
 What the Electron app still does that browser mode doesn't:
-- **One window per target.** Inspecting an app again focuses its Electron window; in browser mode
-  it opens another DevTools window, i.e. a second client on the same app.
+- **Focusing a target's window.** Inspecting an app again focuses its Electron window. Browser
+  mode can't find its windows again, so it refuses with "DevTools is already open" while one is
+  connected.
 - **Window titles.** Electron windows are titled `<app> — <device>`; browser windows show the
   frontend's own title.
 - **Bundled-frontend fallback.** Without the NativeScript frontend build, Electron falls back to
