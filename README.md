@@ -5,8 +5,8 @@ booted iOS simulators and adb-connected Android devices, and opens a DevTools wi
 the one you pick. You can also paste a connection URL.
 
 The DevTools window runs a NativeScript build of the DevTools frontend: Elements, Console, Sources,
-Angular, Network, Performance and Memory, without the browser-only panels. The Angular tab hosts
-the official Angular DevTools.
+Angular, Network, Performance, Memory and Native Leaks, without the browser-only panels. The
+Angular tab hosts the official Angular DevTools.
 
 ## Running
 
@@ -200,6 +200,23 @@ not merged yet.
 `node scripts/smoke-layout.mjs --udid <sim> --bundle <app id> --node-id <view id>` checks it. It
 writes `READY-FOR-TAP` and waits for a tap on the device for the tap-to-inspect step; pass
 `--skip-device-tap` to skip that step.
+
+### Native memory
+
+Debug runtimes put native objects in heap snapshots: `ObjC <class>` and `Java <class>` nodes, plus
+the runtime's cross-heap edges (`ns:retain`, `ns:state`, …). Before it forwards
+`HeapProfiler.takeHeapSnapshot`, the proxy evaluates `require("ns:runtime").prepareHeapSnapshot()`.
+In runtimes that have it, this arms the snapshot to also carry how native objects reference each
+other, their sizes, and which of them something outside the graph owns. Older runtimes get a
+plain snapshot.
+
+The **Native Leaks** panel runs the runtime's leak probe. It lists live wrappers per class, with
+changes since a baseline (set a baseline, repeat a journey, refresh). It also runs
+`findLeakCycles()` and shows the JS ↔ native cycles it finds. The probe ships in debug builds
+only.
+
+`node scripts/smoke-memory.mjs (--udid <sim> | --serial <adb serial>) --bundle <app id>` checks
+the snapshot and the panel.
 
 ## Known gaps
 
