@@ -9,6 +9,7 @@ import type { Channel } from './channel.ts';
 import { dropRuntimeHandleRoots } from './heap-snapshot.ts';
 import { NATIVE_STACK_EXPRESSION, toNativeStack } from './native-stack.ts';
 import { AppStorage } from './storage.ts';
+import type { ExtraTarget, ExtraTargetProvider } from './extra-target.ts';
 
 const RECONNECT_INTERVAL_MS = 750;
 /** Ids for requests the proxy itself sends to the app; far above anything the frontend uses. */
@@ -65,18 +66,25 @@ export class TabSession {
   private nativeLogsSession: string | null = null;
   private nativeLogs: NativeLogStream | null = null;
   private storage: AppStorage | null = null;
+  private readonly extraTargetProvider: ExtraTargetProvider | undefined;
+  private extraTargets = new Map<string, ExtraTarget>();
+  private attachingExtraTargets = false;
+  /** Native debuggers attach only while the frontend asks for them; attaching stops the app briefly and locks out Xcode and Android Studio. */
+  private nativeDebugging = process.env.NS_DEVTOOLS_NATIVE_DEBUG === '1';
 
-  constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
+  constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
     this.targetId = targetId;
     this.registry = registry;
     this.log = log;
+    this.extraTargetProvider = extraTargets;
     frontend.on('message', (data) => this.onFrontendMessage(data.toString()));
     frontend.on('close', () => {
       this.closed = true;
       this.stopHostScreencast();
       this.stopNativeLogs();
       this.channel?.close();
+      for (const extra of this.extraTargets.values()) extra.close();
     });
     // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
     frontend.on('error', (error) => console.log(`[proxy] ${targetId}: DevTools socket error: ${error.message}`));
@@ -92,6 +100,11 @@ export class TabSession {
     }
     if (message.sessionId === undefined) {
       this.handleTabCommand(message);
+      return;
+    }
+    const extra = this.extraTargets.get(message.sessionId);
+    if (extra) {
+      extra.handle(message);
       return;
     }
     if (message.sessionId !== this.sessionId || !this.channel) {
@@ -299,6 +312,13 @@ export class TabSession {
 
   private handleTabCommand(message: CdpMessage): void {
     switch (message.method) {
+      case 'NativeScript.setNativeDebugging': {
+        this.nativeDebugging = (message.params as { enabled?: boolean } | undefined)?.enabled === true;
+        this.reply(message, { result: {} });
+        if (!this.nativeDebugging) for (const extra of [...this.extraTargets.values()]) extra.close();
+        else if (this.sessionId) void this.attachExtraTargets(this.sessionId);
+        return;
+      }
       case 'Target.setAutoAttach':
         this.reply(message, { result: {} });
         if (!this.autoAttach) {
@@ -412,6 +432,33 @@ export class TabSession {
         waitingForDebugger: false,
       },
     });
+    void this.attachExtraTargets(sessionId);
+  }
+
+  private async attachExtraTargets(pageSessionId: string): Promise<void> {
+    if (!this.extraTargetProvider || !this.nativeDebugging || this.extraTargets.size > 0 || this.attachingExtraTargets) return;
+    this.attachingExtraTargets = true;
+    const targets = await this.extraTargetProvider(this.targetId, (message) => this.send(message))
+      .catch((error: Error) => {
+        console.log(`[proxy] ${this.targetId}: no native debugger (${error.message})`);
+        return [];
+      })
+      .finally(() => (this.attachingExtraTargets = false));
+    for (const extra of targets) {
+      if (this.closed || this.sessionId !== pageSessionId || !this.nativeDebugging) {
+        extra.close();
+        continue;
+      }
+      this.extraTargets.set(extra.sessionId, extra);
+      extra.onClose(() => {
+        if (!this.extraTargets.delete(extra.sessionId)) return;
+        this.send({ method: 'Target.detachedFromTarget', params: { sessionId: extra.sessionId, targetId: extra.targetInfo.targetId } });
+      });
+      this.send({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: extra.sessionId, targetInfo: { ...extra.targetInfo, attached: true, canAccessOpener: false }, waitingForDebugger: false },
+      });
+    }
   }
 
   private detach(sessionId: string, pageTargetId: string, reason: string): void {
@@ -430,6 +477,7 @@ export class TabSession {
     this.sessionId = null;
     this.snapshotChunks = null;
     this.snapshotRequestId = null;
+    for (const extra of [...this.extraTargets.values()]) extra.close();
     this.send({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: pageTargetId } });
     if (!this.closed) void this.attachLoop();
   }

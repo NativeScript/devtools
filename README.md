@@ -187,6 +187,36 @@ window reload:
 - **Finding adb:** `adb` is resolved from `ANDROID_HOME`, `ANDROID_SDK_ROOT` or the default SDK
   location before `PATH`, because apps launched from the GUI don't inherit the shell's `PATH`.
 
+### Java debugging (prototype, Android)
+
+With native debugging on (`NS_DEVTOOLS_NATIVE_DEBUG=1`), an Android window gets a second debugger target, **Java (main)**,
+next to the JavaScript one. It shows up in Sources' Threads pane. The proxy forwards
+`jdwp:<pid>` with adb, speaks JDWP itself (`src/main/native-debug/jdwp.ts`), and translates
+between it and CDP (`java-target.ts`). TabSession only routes the extra session's commands to it.
+
+- **Pause, resume and steps** suspend and resume the main thread. Call frames are `Class.method`
+  with lines from the class's LineTable. The Local scope lists locals from the VariableTable and
+  `this` with its fields. Arrays and objects expand.
+- **Sources:** the app's classes (`com.tns.*`, `org.nativescript.*`, the app id's package) are
+  announced up front as `java://<package path>/<SourceFile>`, and other classes when a frame
+  first shows them. Their content comes from the files under `NS_DEVTOOLS_JAVA_SOURCES`
+  (path-delimited roots, matched by package path), or `~/Library/Android/sdk/sources`; otherwise
+  it is a placeholder.
+- **Line breakpoints** work on announced classes. Classes loaded later need `CLASS_PREPARE`
+  events, which aren't requested yet.
+- **The JS target while Java is paused:** NativeScript runs JS on the main thread, and the
+  inspector socket thread posts each CDP message to the main looper. While Java holds the main
+  thread, JS commands wait in that queue. Evaluations get no answer, and they complete in order
+  on resume. The JS thread isn't shown as paused; it just doesn't answer.
+- **Idle main thread:** a paused idle app is in `MessageQueue.nativePollOnce`, and a step from
+  there completes only once the thread runs Java again. A message posted to the main looper does
+  that (a step over then stopped in `Looper.loop`). Input callbacks run inside the poll: after a
+  key event, a step into stopped in them, and a step over or out didn't complete.
+- Only one JDWP client can attach to a process at a time, so Android Studio's debugger must be
+  detached. Closing the window disposes the JDWP connection. ART also resumes the suspended threads
+  if the socket just drops.
+- Java expressions in the Console and Watch aren't evaluated.
+
 ### Manual connections
 
 These input forms are accepted:
