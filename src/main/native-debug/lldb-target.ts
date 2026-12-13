@@ -187,7 +187,9 @@ class LldbTarget implements ExtraTarget {
         .split('\n')
         .find((candidate) => candidate.startsWith(SOURCES_MARKER));
       if (!line) throw new Error(String(body.result ?? 'no output'));
-      const candidates = (JSON.parse(line.slice(SOURCES_MARKER.length)) as string[]).filter((path) => !NOT_APP_SOURCE.test(path));
+      const candidates = (JSON.parse(line.slice(SOURCES_MARKER.length)) as string[]).filter(
+        (path) => NATIVE_SOURCE.test(path) && !NOT_APP_SOURCE.test(path),
+      );
       const existing = await Promise.all(candidates.map((path) => access(path).then(() => path, () => null)));
       const paths = existing.filter((path): path is string => path !== null);
       for (const path of paths) this.scriptForPath(path);
