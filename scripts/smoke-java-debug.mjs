@@ -168,6 +168,29 @@ try {
   });
   check(stepped.didStep, `steps into, over and out (${stepped.steps?.join(' | ')})`);
 
+  const idleStepOver = await inDevTools(devtools, async ({ SDK, java, page }) => {
+    const debug = java.model(SDK.DebuggerModel.DebuggerModel);
+    const once = () => new Promise((resolve) => {
+      const listener = (event) => { debug.removeEventListener(SDK.DebuggerModel.Events.DebuggerPaused, listener); resolve(event); };
+      debug.addEventListener(SDK.DebuggerModel.Events.DebuggerPaused, listener);
+      setTimeout(() => resolve(null), 6000);
+    });
+    let event = once();
+    debug.pause();
+    if (!(await event)) return 'did not pause';
+    event = once();
+    debug.stepOver();
+    void page.runtimeAgent().invoke_evaluate({ expression: '1', returnByValue: true });
+    const stepped = (await event) !== null;
+    const top = stepped ? debug.debuggerPausedDetails().callFrames[0] : null;
+    if (stepped) debug.resume();
+    else debug.pause();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (debug.isPaused()) debug.resume();
+    return stepped ? `stopped at ${top.functionName}:${top.location().lineNumber + 1}` : 'no stop within 6 s';
+  });
+  console.log(`info - step over from the idle native frame, then a JS evaluate posts a main-looper message: ${idleStepOver}`);
+
   // AndroidJsV8Inspector.send runs on the main thread for every message the JS inspector sends.
   const breakpoint = await inDevTools(devtools, async ({ SDK, java, page }) => {
     const debug = java.model(SDK.DebuggerModel.DebuggerModel);

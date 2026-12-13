@@ -208,9 +208,10 @@ between it and CDP (`java-target.ts`). TabSession only routes the extra session'
   inspector socket thread posts each CDP message to the main looper. While Java holds the main
   thread, JS commands wait in that queue. Evaluations get no answer, and they complete in order
   on resume. The JS thread isn't shown as paused; it just doesn't answer.
-- **Idle main thread:** a paused idle app is in `MessageQueue.nativePollOnce`. Input callbacks run
-  inside it. So a step over or out from there completes only when a message arrives; a step into
-  stops at the next Java line.
+- **Idle main thread:** a paused idle app is in `MessageQueue.nativePollOnce`, and a step from
+  there completes only once the thread runs Java again. A message posted to the main looper does
+  that (a step over then stopped in `Looper.loop`). Input callbacks run inside the poll: after a
+  key event, a step into stopped in them, and a step over or out didn't complete.
 - Only one JDWP client can attach to a process at a time, so Android Studio's debugger must be
   detached. Closing the window disposes the JDWP connection. ART also resumes the suspended threads
   if the socket just drops.
