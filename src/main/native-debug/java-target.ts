@@ -46,7 +46,8 @@ interface ClassInfo {
   signature: string;
   url: string;
   smap: Smap | null;
-  methods?: Map<bigint, { name: string; lines: MappedLine[] }>;
+  methods?: Map<bigint, string>;
+  lines: Map<bigint, MappedLine[]>;
 }
 
 interface Breakpoint {
@@ -127,6 +128,8 @@ export class JavaTarget implements ExtraTarget {
   private watchesByRequest = new Map<number, string>();
   private sourceIndex: Map<string, SourceEntry> | null = null;
   private events = Promise.resolve();
+  private breakpointsActive = true;
+  private pausesSkipped = false;
 
   private constructor(
     client: JdwpClient,
@@ -231,6 +234,12 @@ export class JavaTarget implements ExtraTarget {
       case 'Runtime.evaluate':
       case 'Debugger.evaluateOnCallFrame':
         return { result: { type: 'undefined' }, exceptionDetails: { exceptionId: 0, text: 'Java expressions are not supported', lineNumber: 0, columnNumber: 0 } };
+      case 'Debugger.setBreakpointsActive':
+        this.breakpointsActive = Boolean(params.active);
+        return {};
+      case 'Debugger.setSkipAllPauses':
+        this.pausesSkipped = Boolean(params.skip);
+        return {};
       case 'Runtime.enable':
       case 'Runtime.runIfWaitingForDebugger':
       case 'Runtime.releaseObjectGroup':
@@ -240,8 +249,6 @@ export class JavaTarget implements ExtraTarget {
       case 'Debugger.setAsyncCallStackDepth':
       case 'Debugger.setBlackboxPatterns':
       case 'Debugger.setBlackboxExecutionContexts':
-      case 'Debugger.setBreakpointsActive':
-      case 'Debugger.setSkipAllPauses':
       case 'Log.enable':
       case 'Target.setAutoAttach':
         return {};
@@ -270,15 +277,19 @@ export class JavaTarget implements ExtraTarget {
 
   private async onEvents(events: JdwpEvent[], suspendPolicy: number): Promise<void> {
     let stopped = false;
-    let preparing: bigint | undefined;
+    let suspended: bigint | undefined;
     try {
       for (const event of events) {
         if (event.kind === EventKind.CLASS_PREPARE) {
-          preparing = event.thread;
+          suspended = event.thread;
           await this.onClassPrepare(event);
           continue;
         }
         if (event.thread === undefined) continue;
+        if (event.kind === EventKind.BREAKPOINT && (!this.breakpointsActive || this.pausesSkipped)) {
+          suspended = event.thread;
+          continue;
+        }
         if (event.kind === EventKind.SINGLE_STEP && event.requestId === this.stepRequest) {
           this.stepRequest = null;
           await this.client.clearRequest(EventKind.SINGLE_STEP, event.requestId).catch(() => undefined);
@@ -291,23 +302,33 @@ export class JavaTarget implements ExtraTarget {
         return;
       }
     } finally {
-      // A class-prepare event suspends the thread loading the class, usually the app's main thread.
-      if (!stopped && preparing !== undefined && suspendPolicy !== SuspendPolicy.NONE) {
-        if (preparing === 0n || suspendPolicy === SuspendPolicy.ALL) await this.client.resumeVm().catch(() => undefined);
-        else await this.client.resumeThread(preparing).catch(() => undefined);
+      // Class-prepare events, and breakpoints while deactivated, leave their thread suspended; that
+      // is usually the app's main thread.
+      if (!stopped && suspended !== undefined && suspendPolicy !== SuspendPolicy.NONE) {
+        if (suspended === 0n || suspendPolicy === SuspendPolicy.ALL) await this.client.resumeVm().catch(() => undefined);
+        else await this.client.resumeThread(suspended).catch(() => undefined);
       }
     }
   }
 
   private async onClassPrepare(event: JdwpEvent): Promise<void> {
-    const url = this.watchesByRequest.get(event.requestId);
+    let url = this.watchesByRequest.get(event.requestId);
+    if (url === undefined) {
+      // The event can come before the reply that names its request.
+      await Promise.allSettled(this.watches.values());
+      url = this.watchesByRequest.get(event.requestId);
+    }
     const pending = url === undefined ? undefined : this.watches.get(url);
     if (!pending || event.classId === undefined || event.signature === undefined) return;
     const watch = await pending;
-    if (!isInPackage(event.signature, watch.packagePath) || watch.classes.has(event.classId)) return;
-    this.classNames.set(event.classId, event.signature);
-    if ((await this.classInfo(event.classId)).url !== watch.url) return;
-    watch.classes.add(event.classId);
+    if (!isInPackage(event.signature, watch.packagePath)) return;
+    if (!watch.classes.has(event.classId)) {
+      this.classNames.set(event.classId, event.signature);
+      if ((await this.classInfo(event.classId)).url !== watch.url) return;
+      watch.classes.add(event.classId);
+    }
+    // Binding again is a no-op for what setBreakpoint already bound, and makes sure nothing is
+    // still unbound when the preparing thread resumes.
     for (const [breakpointId, breakpoint] of this.breakpoints) {
       if (breakpoint.url !== watch.url) continue;
       const wasBound = breakpoint.requests.size > 0;
@@ -328,14 +349,14 @@ export class JavaTarget implements ExtraTarget {
     for (const [index, frame] of frames.entries()) {
       const { location } = frame;
       const info = await this.classInfo(location.classId);
-      const method = (await this.methodLines(location.classId)).get(location.methodId);
-      const mapped = lineAt(method?.lines ?? [], location.index);
+      const methodName = (await this.methodNames(location.classId)).get(location.methodId);
+      const mapped = lineAt(await this.methodLines(location.classId, location.methodId), location.index);
       const script = this.scriptForUrl(mapped?.url ?? info.url);
       const handle = this.handle_({ kind: 'locals', thread, frameId: frame.frameId, location });
       const thisValue = await this.client.thisObject(thread, frame.frameId).catch(() => null);
       callFrames.push({
         callFrameId: `java-frame:${index}`,
-        functionName: `${info.signature.slice(1, -1).split('/').pop()}.${method?.name ?? '?'}`,
+        functionName: `${info.signature.slice(1, -1).split('/').pop()}.${methodName ?? '?'}`,
         location: { scriptId: script.scriptId, lineNumber: Math.max(0, (mapped?.line ?? 0) - 1), columnNumber: 0 },
         url: script.url,
         scopeChain: [{ type: 'local', object: { type: 'object', className: 'Object', description: 'Locals', objectId: handle } }],
@@ -352,29 +373,32 @@ export class JavaTarget implements ExtraTarget {
     this.classNames.set(classId, signature);
     const sourceFile = await this.client.sourceFile(classId).catch(() => null);
     const smapText = await this.client.sourceDebugExtension(classId).catch(() => null);
-    const info: ClassInfo = { signature, url: classSource(signature, sourceFile).url, smap: smapText ? parseSmap(smapText) : null };
+    const info: ClassInfo = { signature, url: classSource(signature, sourceFile).url, smap: smapText ? parseSmap(smapText) : null, lines: new Map() };
     this.classes.set(classId, info);
     return info;
   }
 
-  /** Each method's line table, with inlined Kotlin code mapped back to the file it was inlined from. */
-  private async methodLines(classId: bigint): Promise<Map<bigint, { name: string; lines: MappedLine[] }>> {
+  private async methodNames(classId: bigint): Promise<Map<bigint, string>> {
     const info = await this.classInfo(classId);
-    if (info.methods) return info.methods;
+    info.methods ??= new Map((await this.client.methods(classId)).map((method) => [method.methodId, method.name]));
+    return info.methods;
+  }
+
+  /** A method's line table, with inlined Kotlin code mapped back to the file it was inlined from. */
+  private async methodLines(classId: bigint, methodId: bigint): Promise<MappedLine[]> {
+    const info = await this.classInfo(classId);
+    const known = info.lines.get(methodId);
+    if (known) return known;
     const { packagePath } = classSource(info.signature, null);
-    const methods = new Map<bigint, { name: string; lines: MappedLine[] }>();
-    for (const method of await this.client.methods(classId)) {
-      const table = await this.client.lineTable(classId, method.methodId);
-      const lines = (table?.lines ?? []).map(({ index, line }) => {
-        const mapped = info.smap ? mapSmapLine(info.smap, line) : null;
-        if (!mapped) return { index, url: info.url, line };
-        const filePackage = mapped.file.path?.includes('/') ? mapped.file.path.slice(0, mapped.file.path.lastIndexOf('/')) : packagePath;
-        return { index, url: javaSourceUrl(filePackage, mapped.file.name), line: mapped.line };
-      });
-      methods.set(method.methodId, { name: method.name, lines });
-    }
-    info.methods = methods;
-    return methods;
+    const table = await this.client.lineTable(classId, methodId);
+    const lines = (table?.lines ?? []).map(({ index, line }) => {
+      const mapped = info.smap ? mapSmapLine(info.smap, line) : null;
+      if (!mapped) return { index, url: info.url, line };
+      const filePackage = mapped.file.path?.includes('/') ? mapped.file.path.slice(0, mapped.file.path.lastIndexOf('/')) : packagePath;
+      return { index, url: javaSourceUrl(filePackage, mapped.file.name), line: mapped.line };
+    });
+    info.lines.set(methodId, lines);
+    return lines;
   }
 
   private sources(): Map<string, SourceEntry> {
@@ -492,9 +516,9 @@ export class JavaTarget implements ExtraTarget {
 
   /** Sets JDWP breakpoints at the first code index of the breakpoint's line in each method of the class. */
   private async bind(breakpoint: Breakpoint, classId: bigint): Promise<void> {
-    for (const [methodId, method] of await this.methodLines(classId)) {
+    for (const methodId of (await this.methodNames(classId)).keys()) {
       let first: bigint | null = null;
-      for (const entry of method.lines) {
+      for (const entry of await this.methodLines(classId, methodId)) {
         if (entry.url === breakpoint.url && entry.line === breakpoint.line && (first === null || entry.index < first)) first = entry.index;
       }
       if (first === null) continue;
