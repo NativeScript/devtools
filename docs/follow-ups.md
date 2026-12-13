@@ -87,3 +87,15 @@ From the 2021 placeholder README:
 - **iOS physical devices:** usbmux tunnelling.
 - **Electron/Node `ERR_OUT_OF_RANGE` from `TCP.onStreamRead`** during teardown. The main process now
   logs it instead of showing a blocking error box; it's worth reporting upstream with a repro.
+
+## App settings (Application > Local storage)
+
+- **iOS is untested on a device or simulator.** BOOLs keep their type through an `NSJSONSerialization`
+  round trip of each value, because the runtime marshals every NSNumber to a JS number; values JSON
+  can't carry (NSData, NSDate, arrays of those) are shown by `description` and saved back as strings
+  if edited. Live updates rely on `NSUserDefaultsDidChangeNotification`.
+- **Android numbers follow core's encoding** (doubles as raw long bits), so a `long` written by
+  non-core code shows as a garbled double. `int`/`float`/string-set values are shown, and edits keep
+  `int`/`float`; string sets are saved back as strings.
+- **Only core's stores:** `prefs.db` and the app's NSUserDefaults domain. Other SharedPreferences
+  files (e.g. a plugin's) could be listed as further storage keys.

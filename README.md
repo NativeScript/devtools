@@ -6,7 +6,9 @@ the one you pick. You can also paste a connection URL.
 
 The DevTools window runs a NativeScript build of the DevTools frontend: Elements, Console, Sources,
 Angular, Network, Performance and Memory, without the browser-only panels. The Angular tab hosts
-the official Angular DevTools.
+the official Angular DevTools. The Application tab shows only Local storage, where the app's
+`ApplicationSettings` can be viewed and edited: the proxy serves NSUserDefaults (iOS, the app's own
+domain) or the `prefs.db` SharedPreferences (Android) over the DOMStorage domain.
 
 ## Running
 
@@ -33,6 +35,10 @@ to `smoke-output/`. In order, it:
 
 `node scripts/smoke-android.mjs --serial <adb serial> --app <package>` covers the same ground on an
 Android device, plus node references and highlight/inspect on the device.
+
+`node scripts/smoke-storage.mjs --serial <adb serial> --app <package>` checks the Application
+panel's local storage on Android: app-side writes show up live, frontend edits reach the app with
+their types kept, and the area is back after a restart.
 
 `npm run smoke:angular -- --udid <sim> --ng-bundle <Angular app id> --plain-bundle <non-Angular app id>`
 is the Angular DevTools acceptance test. It checks that the Angular tab shows the component tree
