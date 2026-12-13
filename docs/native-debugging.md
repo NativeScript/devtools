@@ -1,6 +1,6 @@
 # Debugging Objective-C, Swift and Java through these DevTools
 
-**It works: both platforms have a prototype that adds a native target next to the JS one in the same DevTools window.** On Android it is a Java target over JDWP. On the iOS simulator it is a native target over LLDB, using `lldb-dap`. Both are off by default, because attaching stops the app briefly and locks Xcode and Android Studio out. The frontend turns them on and off with the tab-level command `NativeScript.setNativeDebugging { enabled }`; `NS_DEVTOOLS_NATIVE_DEBUG=1` turns them on from the start.
+**It works: both platforms have a prototype that adds a native target next to the JS one in the same DevTools window.** On Android it is a Java target over JDWP. On the iOS simulator it is a native target over LLDB, using `lldb-dap`. Both are off by default, because attaching stops the app briefly and locks Xcode and Android Studio out. Turn them on in DevTools under Settings > Preferences > Sources > **Native debugging**, or with **Enable native debugging** in the Command Menu. The frontend sends the tab-level command `NativeScript.setNativeDebugging { enabled }` when it connects (if on) and on every change, and the proxy attaches or detaches the native target live (`scripts/smoke-native-toggle.mjs`). `NS_DEVTOOLS_NATIVE_DEBUG=1` turns them on from the start.
 
 Separately, every JS pause already shows the native stack under the JS frames: Java frames on Android, native frames on iOS. That is always on.
 
@@ -40,6 +40,7 @@ Java frames get lines from each method's JDWP line table. Sources come from the 
 - One extra-target hook in `TabSession` instead of two.
 
 **Java**
+- Android freezes cached background apps (cgroup `freezer:/frozen`). A frozen app's JS inspector doesn't answer either, so DevTools waits until the app is back in the foreground; the shell should say so instead of just waiting.
 - `CLASS_PREPARE`, so breakpoints bind on classes that load later.
 - Evaluating expressions.
 - Pausing on exceptions.
