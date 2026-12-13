@@ -6,6 +6,7 @@ import { ChannelBase, type Channel } from '../src/main/proxy/channel.ts';
 import { TabSession } from '../src/main/proxy/tab-session.ts';
 import type { ScreencastFrame } from '../src/main/screencast/frames.ts';
 import type { ScreencastStream } from '../src/main/screencast/source.ts';
+import type { NativeLogEntry, NativeLogStream } from '../src/main/targets/native-logs.ts';
 import type { TargetRegistry } from '../src/main/targets/registry.ts';
 
 class FakeApp extends ChannelBase implements Channel {
@@ -29,12 +30,31 @@ class FakeApp extends ChannelBase implements Channel {
   }
 }
 
-async function setup(options: { screencast?: (stopped: () => void) => ScreencastStream | null } = {}) {
+class FakeLogStream implements NativeLogStream {
+  listeners: ((entry: NativeLogEntry) => void)[] = [];
+  stopped = false;
+  onEntry(listener: (entry: NativeLogEntry) => void): void {
+    this.listeners.push(listener);
+  }
+  stop(): void {
+    this.stopped = true;
+  }
+  emit(text: string): void {
+    for (const listener of this.listeners) listener({ source: 'other', level: 'warning', text, timestamp: 1 });
+  }
+}
+
+async function setup(
+  options: { screencast?: (stopped: () => void) => ScreencastStream | null; logs?: () => NativeLogStream | null } = {},
+) {
   const apps: FakeApp[] = [];
   let running = true;
   const registry = {
     async startScreencast() {
       return options.screencast?.(() => {}) ?? null;
+    },
+    async logs() {
+      return options.logs?.() ?? null;
     },
     async connect() {
       if (!running) throw new Error('not running');
@@ -244,6 +264,74 @@ test('arms the runtime for a heap snapshot before forwarding it, and still forwa
     apps[0].reply({ id: apps[0].sent[2].id, result: { result: { type: 'object' }, exceptionDetails: { exception: { description: 'Error: no probe' } } } });
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(apps[0].sent[3].method, 'HeapProfiler.takeHeapSnapshot');
+  } finally {
+    close();
+  }
+});
+
+test('answers Log commands itself and streams native log entries to the enabling session', async () => {
+  const streams: FakeLogStream[] = [];
+  const { apps, next, send, close, setRunning } = await setup({
+    logs: () => {
+      const stream = new FakeLogStream();
+      streams.push(stream);
+      return stream;
+    },
+  });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'Log.enable', sessionId });
+    const reply = await next((m) => m.id === 2);
+    assert.deepEqual(reply.result, {});
+    assert.equal(reply.sessionId, sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(streams.length, 1);
+    assert.deepEqual(
+      apps[0].sent.map((m) => m.method),
+      ['Log.enable'],
+    );
+    assert.ok(apps[0].sent[0].id >= 1_000_000_000);
+
+    streams[0].emit('ActivityThread: hello');
+    const entry = await next((m) => m.method === 'Log.entryAdded');
+    assert.equal(entry.sessionId, sessionId);
+    assert.deepEqual(entry.params.entry, { source: 'other', level: 'warning', text: 'ActivityThread: hello', timestamp: 1 });
+
+    send({ id: 3, method: 'Log.enable', sessionId });
+    await next((m) => m.id === 3);
+    send({ id: 4, method: 'Log.clear', sessionId });
+    assert.deepEqual((await next((m) => m.id === 4)).result, {});
+    assert.equal(streams.length, 1);
+
+    setRunning(false);
+    apps[0].exit();
+    await next((m) => m.method === 'Target.detachedFromTarget');
+    assert.equal(streams[0].stopped, true);
+
+    setRunning(true);
+    const second = (await next((m) => m.method === 'Target.attachedToTarget' && m.params.sessionId !== sessionId)).params;
+    send({ id: 5, method: 'Log.enable', sessionId: second.sessionId });
+    await next((m) => m.id === 5);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(streams.length, 2);
+
+    send({ id: 6, method: 'Log.disable', sessionId: second.sessionId });
+    await next((m) => m.id === 6);
+    assert.equal(streams[1].stopped, true);
+  } finally {
+    close();
+  }
+});
+
+test('Log.enable succeeds without a native log source', async () => {
+  const { next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+    send({ id: 2, method: 'Log.enable', sessionId });
+    assert.deepEqual((await next((m) => m.id === 2)).result, {});
   } finally {
     close();
   }
