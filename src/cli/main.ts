@@ -112,10 +112,17 @@ export async function main(argv: string[]): Promise<void> {
     let found = false;
     const poll = async () => {
       const targets = await registry.refresh().catch(() => []);
-      const target = targets.find((candidate) => candidate.id === wanted) ?? targets.find((candidate) => candidate.appId === wanted);
-      if (!target || found) return;
+      const byId = targets.find((candidate) => candidate.id === wanted);
+      const matches = byId ? [byId] : targets.filter((candidate) => candidate.appId === wanted);
+      if (matches.length === 0 || found) return;
       found = true;
       clearInterval(timer);
+      if (matches.length > 1) {
+        console.error(`[devtools] ${wanted} is running on several devices; pass one of these ids to --inspect:`);
+        for (const candidate of matches) console.error(`  ${candidate.id}`);
+        return;
+      }
+      const [target] = matches;
       try {
         open(target);
       } catch (error) {
