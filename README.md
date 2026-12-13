@@ -145,6 +145,21 @@ The proxy answers `Tracing.start`/`end` itself by recording a V8 CPU profile on 
 loads a recording that is only a CPU profile the way it loads an imported `.cpuprofile`, so the
 result is a JavaScript flame chart.
 
+### Native logs
+
+The Console also shows the app process's native log as `Log` entries (source `other`), next to its
+JS console output. The proxy answers `Log.enable` itself and, for the page session that sent it,
+follows:
+
+- **Android:** `adb logcat --pid=<pid> -v epoch`, from the start of the process. Lines tagged `JS`
+  are left out, since that is where the runtime writes `console.*`.
+- **iOS simulator:** `log stream --style ndjson --level debug --process <pid>` in the simulator.
+  Lines without a subsystem that start with `CONSOLE <LEVEL>` are left out, for the same reason.
+
+The stream follows the process: an app restart re-attaches the page, and the new session's
+`Log.enable` starts a stream for the new pid. Lines are capped at 4000 characters and 200 per
+second, with a warning saying how many were dropped. `NS_DEVTOOLS_NATIVE_LOGS=0` turns it off.
+
 ### Angular DevTools
 
 - **In the app:** the Angular DevTools backend, built for NativeScript.
@@ -221,6 +236,9 @@ writes `READY-FOR-TAP` and waits for a tap on the device for the tap-to-inspect 
     profiler when `window` exists at bootstrap.
   - Element-injector providers can fail after a GC; the backend keeps only weak references to
     them.
+- **Native log lines at a crash can be lost.** The stream stops when the app's inspector
+  disconnects, which races the last lines a crashing process writes, and `--pid` misses what
+  `crash_dump`/`DEBUG` writes for it from other processes.
 - **Unverified paths:**
   - discovery from Chrome's `chrome://inspect`;
   - Android connect.
