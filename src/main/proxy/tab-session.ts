@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { delay } from '../exec.ts';
+import type { NativeLogStream } from '../targets/native-logs.ts';
 import type { TargetRegistry } from '../targets/registry.ts';
 import { ScreencastRelay } from '../screencast/relay.ts';
 import type { ScreencastOptions } from '../screencast/source.ts';
@@ -12,6 +13,8 @@ const RECONNECT_INTERVAL_MS = 750;
 const PROXY_REQUEST_ID_BASE = 1_000_000_000;
 const CPU_PROFILE_SAMPLING_INTERVAL_US = 100;
 const NATIVE_STACK_TIMEOUT_MS = 1500;
+/** Answered by the proxy, which adds the target's native log; the app sees them too in case it implements any. */
+const LOG_COMMANDS = new Set(['Log.enable', 'Log.disable', 'Log.clear', 'Log.startViolationsReport', 'Log.stopViolationsReport']);
 
 interface CdpMessage {
   id?: number;
@@ -52,6 +55,9 @@ export class TabSession {
   private screencastOnApp = false;
   private loggedUnpreparedSnapshot = false;
   private inbound: Promise<void> = Promise.resolve();
+  /** The session that asked for native logs, until it disables them or detaches. */
+  private nativeLogsSession: string | null = null;
+  private nativeLogs: NativeLogStream | null = null;
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger) {
     this.frontend = frontend;
@@ -62,6 +68,7 @@ export class TabSession {
     frontend.on('close', () => {
       this.closed = true;
       this.stopHostScreencast();
+      this.stopNativeLogs();
       this.channel?.close();
     });
     // A DevTools window torn down mid-frame (e.g. on quit) errors before closing.
@@ -85,6 +92,10 @@ export class TabSession {
       return;
     }
     if (this.handleScreencastCommand(message)) return;
+    if (message.method && LOG_COMMANDS.has(message.method)) {
+      this.handleLogCommand(message);
+      return;
+    }
     if (message.method === 'DOM.resolveNode') {
       void this.resolveNode(message);
       return;
@@ -218,6 +229,36 @@ export class TabSession {
     this.screencast = null;
   }
 
+  private handleLogCommand(message: CdpMessage): void {
+    void this.requestApp(message.method!, message.params);
+    this.reply(message, { result: {} });
+    if (message.method === 'Log.enable') void this.startNativeLogs(message.sessionId!);
+    else if (message.method === 'Log.disable') this.stopNativeLogs();
+  }
+
+  private async startNativeLogs(sessionId: string): Promise<void> {
+    if (this.nativeLogsSession === sessionId) return;
+    this.stopNativeLogs();
+    this.nativeLogsSession = sessionId;
+    const stream = await this.registry.logs(this.targetId).catch((error: Error) => {
+      console.log(`[proxy] ${this.targetId}: no native logs (${error.message})`);
+      return null;
+    });
+    if (!stream) return;
+    if (this.closed || this.nativeLogsSession !== sessionId || this.sessionId !== sessionId || this.nativeLogs) {
+      stream.stop();
+      return;
+    }
+    this.nativeLogs = stream;
+    stream.onEntry((entry) => this.send({ method: 'Log.entryAdded', params: { entry }, sessionId }));
+  }
+
+  private stopNativeLogs(): void {
+    this.nativeLogsSession = null;
+    this.nativeLogs?.stop();
+    this.nativeLogs = null;
+  }
+
   private handleTabCommand(message: CdpMessage): void {
     switch (message.method) {
       case 'Target.setAutoAttach':
@@ -331,6 +372,7 @@ export class TabSession {
     }
     this.pending.clear();
     this.stopHostScreencast();
+    this.stopNativeLogs();
     for (const resolve of this.proxyRequests.values()) resolve({ error: { code: -32000, message: `Target closed: ${reason}` } });
     this.proxyRequests.clear();
     this.channel = null;

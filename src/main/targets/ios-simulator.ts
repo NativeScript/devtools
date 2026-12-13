@@ -6,6 +6,8 @@ import { connectIosSocketChannel } from '../proxy/ios-socket.ts';
 import { startSimulatorScreencast } from '../screencast/sim-capture.ts';
 import type { ScreencastOptions, ScreencastStream } from '../screencast/source.ts';
 import { delay, run } from '../exec.ts';
+import { spawnLogStream, type NativeLogStream } from './native-logs.ts';
+import { parseOsLogLine } from './os-log.ts';
 import type { TargetProvider } from './provider.ts';
 
 /** The runtime binds the first free port counting up from here (InspectorServer.mm). */
@@ -82,6 +84,18 @@ export class IosSimulatorProvider implements TargetProvider {
       throw new Error(`${target.appId} did not open an inspector socket; is it a debug build?`);
     }
     return connectIosSocketChannel('127.0.0.1', port);
+  }
+
+  async logs(target: Target): Promise<NativeLogStream | null> {
+    const simulator = (await bootedSimulators()).find((sim) => sim.udid === target.deviceId);
+    const app = simulator && (await runningApps(simulator)).find((candidate) => candidate.bundleId === target.appId);
+    if (!app) return null;
+    return spawnLogStream(
+      'xcrun',
+      ['simctl', 'spawn', target.deviceId, 'log', 'stream', '--style', 'ndjson', '--level', 'debug', '--process', String(app.pid)],
+      parseOsLogLine,
+      target.id,
+    );
   }
 
   private async bundleName(appPath: string, fallback: string): Promise<string> {
