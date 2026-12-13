@@ -130,6 +130,10 @@ export class JavaTarget implements ExtraTarget {
         this.enabled = false;
         return {};
       case 'Debugger.pause':
+        if (this.stepRequest !== null) {
+          await this.client.clearRequest(EventKind.SINGLE_STEP, this.stepRequest).catch(() => undefined);
+          this.stepRequest = null;
+        }
         if (this.pausedThread === null) {
           await this.client.suspendThread(this.mainThread);
           this.pausedThread = this.mainThread;
@@ -354,8 +358,7 @@ export class JavaTarget implements ExtraTarget {
     const properties: { name: string; value: unknown }[] = [];
     if (handle.kind === 'locals') {
       const { thread, frameId, location } = handle;
-      const thisValue = await this.client.thisObject(thread, frameId).catch(() => null);
-      if (thisValue && thisValue.value !== 0n) properties.push({ name: 'this', value: await this.remote(thisValue) });
+      // The frontend adds the call frame's `this` to the local scope itself.
       const table = await this.client.variableTable(location.classId, location.methodId);
       const live = (table?.variables ?? []).filter((v) => v.name !== 'this' && v.codeIndex <= location.index && location.index < v.codeIndex + BigInt(v.length));
       if (live.length) {

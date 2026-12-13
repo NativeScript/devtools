@@ -54,7 +54,10 @@ if (!adb('shell', 'pidof', appId).toString().trim()) {
 }
 const app = await electron.launch({
   args: ['.'],
-  env: { ...process.env, NS_DEVTOOLS_JAVA_DEBUG: '1', NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'java-user-data') },
+  env: {
+    ...process.env,
+    NS_DEVTOOLS_JAVA_DEBUG: '1',
+    NS_DEVTOOLS_JAVA_SOURCES: process.env.NS_DEVTOOLS_JAVA_SOURCES ?? path.join(process.env.HOME, 'projects/scratch/ns-devtools-ng-app/platforms/android/app/src'), NS_DEVTOOLS_PORT: port, NS_DEVTOOLS_USER_DATA_DIR: path.join(out, 'java-user-data') },
 });
 app.process().stdout.on('data', (chunk) => {
   for (const line of chunk.toString().split('\n')) if (line.startsWith('[proxy]')) console.log(line);
@@ -70,6 +73,15 @@ try {
 
   const targets = await inDevTools(devtools, ({ manager }) => manager.targets().map((t) => `${t.type()}:${t.name()}`));
   check(targets.includes('worker:Java (main)'), `the Java target is listed (${targets.join(', ')})`);
+
+  const scripts = await inDevTools(devtools, async ({ SDK, java }) => {
+    const all = java.model(SDK.DebuggerModel.DebuggerModel).scripts();
+    const app = all.find((s) => s.sourceURL === 'java://com/tns/NativeScriptActivity.java') ?? all.find((s) => s.sourceURL.startsWith('java://com/tns/'));
+    const content = app ? (await app.requestContentData()).text : null;
+    return { count: all.length, app: app?.sourceURL, onDisk: content ? !content.startsWith('// source not available') : false };
+  });
+  check(scripts.app !== undefined, `the app's Java classes are in Sources (${scripts.count} scripts, e.g. ${scripts.app})`);
+  check(scripts.onDisk, `an app class's source comes from disk (${scripts.app})`);
 
   // Open Sources so the threads and call stack panes render.
   await inDevTools(devtools, async ({ UI }) => UI.ViewManager.ViewManager.instance().showView('sources'));
@@ -89,13 +101,13 @@ try {
     debug.setSelectedCallFrame(top);
     const scope = top.scopeChain()[0].object();
     const { properties } = await scope.getAllProperties(false, false);
-    const thisObject = properties.find((p) => p.name === 'this')?.value;
+    const thisObject = top.thisObject();
     const fields = thisObject ? (await thisObject.getAllProperties(false, false)).properties.map((p) => p.name) : [];
     return {
       didPause: true,
       frames: frames.map((f) => `${f.functionName}:${f.location().lineNumber + 1}`),
       top: top.functionName,
-      locals: properties.map((p) => `${p.name}=${p.value?.description ?? p.value?.value}`),
+      locals: [`this=${thisObject?.description}`, ...properties.map((p) => `${p.name}=${p.value?.description ?? p.value?.value}`)],
       thisFields: fields.slice(0, 10),
     };
   });
@@ -105,7 +117,7 @@ try {
 
   const jsWhileJavaPaused = await inDevTools(devtools, async ({ page }) =>
     Promise.race([
-      page.runtimeAgent().invoke_evaluate({ expression: '1 + 1', returnByValue: true }).then((r) => r.result?.value),
+      (window.__duringJavaPause = page.runtimeAgent().invoke_evaluate({ expression: '1 + 1', returnByValue: true }).then((r) => r.result?.value)),
       new Promise((resolve) => setTimeout(() => resolve('no answer within 3 s'), 3000)),
     ]));
   console.log(`info - JS evaluate while Java is paused: ${JSON.stringify(jsWhileJavaPaused)}`);
@@ -124,7 +136,8 @@ try {
       page.runtimeAgent().invoke_evaluate({ expression: '20 + 22', returnByValue: true }).then((r) => r.result?.value),
       new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
     ]);
-    return { isPaused: debug.isPaused(), value };
+    const queued = await Promise.race([window.__duringJavaPause, new Promise((resolve) => setTimeout(() => resolve('lost'), 3000))]);
+    return { isPaused: debug.isPaused(), value, queued };
   });
   check(!resumed.isPaused && resumed.value === 42, `resuming lets the app (and its JS) run again (${JSON.stringify(resumed)})`);
 

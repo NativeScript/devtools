@@ -179,8 +179,16 @@ export class JdwpClient {
   onEvents(listener: (events: JdwpEvent[], suspendPolicy: number) => void): void { this.eventListeners.push(listener); }
   onClosed(listener: (reason: string) => void): void { this.closeListeners.push(listener); }
 
+  /** Disposes the VM mirror first, which resumes every thread this client suspended. */
   close(): void {
-    this.socket.destroy();
+    if (this.closed) return;
+    const fallback = setTimeout(() => this.socket.destroy(), 500);
+    this.command(1, 6, Buffer.alloc(0), 'VirtualMachine.Dispose')
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(fallback);
+        this.socket.destroy();
+      });
   }
 
   writer(): Writer { return new Writer(this.sizes); }
