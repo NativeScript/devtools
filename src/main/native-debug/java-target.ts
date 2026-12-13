@@ -234,7 +234,7 @@ export class JavaTarget implements ExtraTarget {
       const thisValue = await this.client.thisObject(thread, frame.frameId).catch(() => null);
       callFrames.push({
         callFrameId: `java-frame:${index}`,
-        functionName: `${className.split('.').pop()}.${method?.name ?? '?'}`,
+        functionName: `${this.classNames.get(location.classId)?.slice(1, -1).split('/').pop() ?? className}.${method?.name ?? '?'}`,
         location: { scriptId: script.scriptId, lineNumber: Math.max(0, line - 1), columnNumber: 0 },
         url: script.url,
         scopeChain: [{ type: 'local', object: { type: 'object', className: 'Object', description: 'Locals', objectId: handle } }],

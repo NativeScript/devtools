@@ -167,6 +167,29 @@ try {
     return { didStep: steps.length === 5, steps };
   });
   check(stepped.didStep, `steps into, over and out (${stepped.steps?.join(' | ')})`);
+
+  // AndroidJsV8Inspector.send runs on the main thread for every message the JS inspector sends.
+  const breakpoint = await inDevTools(devtools, async ({ SDK, java, page }) => {
+    const debug = java.model(SDK.DebuggerModel.DebuggerModel);
+    const set = await debug.setBreakpointByURL('java://com/tns/AndroidJsV8Inspector.java', 107, 0);
+    const hit = new Promise((resolve) => {
+      debug.addEventListener(SDK.DebuggerModel.Events.DebuggerPaused, resolve);
+      setTimeout(() => resolve(null), 8000);
+    });
+    void page.runtimeAgent().invoke_evaluate({ expression: '"ping"', returnByValue: true });
+    const didHit = (await hit) !== null;
+    const frames = didHit ? debug.debuggerPausedDetails().callFrames.slice(0, 4).map((f) => `${f.functionName}:${f.location().lineNumber + 1}`) : [];
+    if (set.breakpointId) await debug.removeBreakpoint(set.breakpointId);
+    if (didHit) debug.resume();
+    return { locations: set.locations.length, didHit, frames };
+  });
+  check(breakpoint.didHit && breakpoint.frames[0]?.startsWith('AndroidJsV8Inspector.send:108'), `a line breakpoint in app Java code hits (${JSON.stringify(breakpoint)})`);
+  await sleep(1000);
+  const alive = await inDevTools(devtools, ({ page }) => Promise.race([
+    page.runtimeAgent().invoke_evaluate({ expression: '6 * 7', returnByValue: true }).then((r) => r.result?.value),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
+  ]));
+  check(alive === 42, `the app keeps working after the breakpoint is removed (${alive})`);
 } finally {
   const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)]);
   if (!closed) {
