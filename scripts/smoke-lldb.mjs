@@ -5,7 +5,8 @@
 //   node scripts/smoke-lldb.mjs --udid <simulator udid> --bundle <app bundle id> [--out <dir>] [--hold <seconds>]
 //
 // Pauses the whole process through LLDB for --hold seconds, so it also shows what the JS
-// inspector does while native is stopped.
+// inspector does while native is stopped. --js-to-native also stops on a symbolic breakpoint
+// hit from JS (NSTemporaryDirectory) to show the mixed backtrace.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -18,6 +19,7 @@ const { values } = parseArgs({
     out: { type: 'string', default: 'smoke-output' },
     port: { type: 'string', default: '9450' },
     hold: { type: 'string', default: '20' },
+    'js-to-native': { type: 'boolean', default: false },
   },
 });
 if (!values.udid || !values.bundle) {
@@ -171,9 +173,47 @@ try {
   const after = await evaluateJs(devtools, '"after:" + (6 * 7)', 15000);
   check(after.value === 'after:42', `JS target evaluates after native resume (${JSON.stringify(after)})`);
   await devtools.screenshot({ path: path.join(out, 'lldb-after-resume.png') });
+
+  // Known to leave the app's JS inspector unresponsive after resuming; opt-in.
+  if (values['js-to-native']) {
+    // A symbolic breakpoint on a native function the app calls from JS, to see what LLDB's
+    // backtrace shows for the JS frames in between.
+    const jsToNative = await devtools.evaluate(async () => {
+      const SDK = await import('./core/sdk/sdk.js');
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const manager = SDK.TargetManager.TargetManager.instance();
+      const native = manager.targets().find((t) => t.name() === 'Native (LLDB)');
+      const model = native.model(SDK.DebuggerModel.DebuggerModel);
+      const set = await native.runtimeAgent().invoke_evaluate({ expression: 'b NSTemporaryDirectory' });
+      void manager.primaryPageTarget().runtimeAgent().invoke_evaluate({ expression: 'setTimeout(() => NSTemporaryDirectory(), 0); 1' });
+      for (let i = 0; i < 100 && !model.isPaused(); i++) await wait(100);
+      if (!model.isPaused()) return { paused: false, set: set.result?.value };
+      const frames = model.debuggerPausedDetails().callFrames.map((frame) => frame.functionName);
+      return { paused: true, set: set.result?.value, frames };
+    });
+    console.log(`info - JS→native breakpoint: ${JSON.stringify(jsToNative, null, 1)}`);
+    await sleep(1500);
+    await devtools.screenshot({ path: path.join(out, 'lldb-js-to-native.png') });
+    await devtools.evaluate(async () => {
+      const SDK = await import('./core/sdk/sdk.js');
+      const native = SDK.TargetManager.TargetManager.instance()
+        .targets()
+        .find((t) => t.name() === 'Native (LLDB)');
+      for (const breakpointId of ['lldb-fbp-1', 'lldb-fbp-2', 'lldb-fbp-3'])
+        await native.debuggerAgent().invoke_removeBreakpoint({ breakpointId });
+      native.model(SDK.DebuggerModel.DebuggerModel).resume();
+    });
+    await sleep(1000);
+    const afterBreakpoint = await evaluateJs(devtools, '"again:" + (6 * 7)', 15000);
+    check(afterBreakpoint.value === 'again:42', `JS target evaluates after the native breakpoint (${JSON.stringify(afterBreakpoint)})`);
+  }
   await devtools.close();
   await sleep(1500);
 } finally {
+  // Closing DevTools windows first lets the proxy detach LLDB; a hard quit can leave the app stopped.
+  const windows = app.windows();
+  for (const window of windows.slice(1)) await window.close().catch(() => undefined);
+  await sleep(2000);
   writeFileSync(path.join(out, 'cdp-lldb.log'), cdpLog.join('\n'));
   await Promise.race([app.close(), sleep(15000)]);
 }

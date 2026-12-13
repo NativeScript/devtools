@@ -20,6 +20,8 @@ export interface ExtraTarget {
 
 const EXECUTION_CONTEXT_ID = 1;
 const MAX_FRAMES = 40;
+const STARTUP_GRACE_MS = 3000;
+const USER_STOP_REASONS = new Set(['breakpoint', 'function breakpoint', 'step', 'pause', 'entry']);
 /** Instructions shown before the instruction pointer in a disassembly script. */
 const DISASSEMBLY_CONTEXT = 24;
 
@@ -75,6 +77,8 @@ class LldbTarget implements ExtraTarget {
   private functionBreakpoints = new Map<string, string>();
   private nextBreakpointId = 1;
   private queue: Promise<unknown> = Promise.resolve();
+  private pauseRequested = false;
+  private startupUntil = Number.POSITIVE_INFINITY;
 
   constructor(send: (message: CdpMessage) => void) {
     this.send = send;
@@ -102,6 +106,10 @@ class LldbTarget implements ExtraTarget {
     });
     await this.dap.call('attach', { pid: this.pid });
     await this.dap.call('configurationDone');
+    // lldb-dap sometimes leaves the process stopped from the attach, which freezes the app and
+    // its JS inspector; a stop nobody asked for during startup is resumed.
+    this.startupUntil = Date.now() + STARTUP_GRACE_MS;
+    await this.dap.request('continue', { threadId: 0 });
     if (this.disposed) {
       this.disposed = false;
       this.dispose();
@@ -165,6 +173,7 @@ class LldbTarget implements ExtraTarget {
         if (this.lastPaused) setTimeout(() => this.lastPaused && this.emit('Debugger.paused', this.lastPaused), 0);
         return { debuggerId: `lldb-${this.pid}` };
       case 'Debugger.pause': {
+        this.pauseRequested = true;
         const threadId = this.mainThreadId ?? (await this.dap.call('threads')).threads[0].id;
         await this.dap.call('pause', { threadId });
         return {};
@@ -203,6 +212,12 @@ class LldbTarget implements ExtraTarget {
   private async onDapEvent(event: DapMessage): Promise<void> {
     switch (event.event) {
       case 'stopped':
+        if (!this.pauseRequested && Date.now() < this.startupUntil && !USER_STOP_REASONS.has(event.body.reason)) {
+          void this.dap.request('continue', { threadId: event.body.threadId });
+          return;
+        }
+        console.log(`[lldb] stopped: ${event.body.reason} ${event.body.description ?? ''}`);
+        this.pauseRequested = false;
         this.stoppedThreadId = event.body.threadId ?? this.mainThreadId;
         this.lastPaused = await this.pausedParams(this.stoppedThreadId!, event.body.reason);
         if (this.debuggerEnabled && this.lastPaused) this.emit('Debugger.paused', this.lastPaused);
