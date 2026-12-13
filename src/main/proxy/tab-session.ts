@@ -129,7 +129,9 @@ export class TabSession {
       return;
     }
     if (message.method === 'HeapProfiler.takeHeapSnapshot') {
-      void this.prepareHeapSnapshot().then(() => {
+      void this.prepareHeapSnapshot().then((armed) => {
+        // Unarmed snapshots mark no native roots, so the runtime's handles are the only thing keeping live objects reachable.
+        if (!armed) return this.forwardToApp(message);
         this.snapshotChunks = [];
         this.snapshotRequestId = message.id ?? null;
         this.forwardToApp(message);
@@ -144,17 +146,21 @@ export class TabSession {
    * native objects reference each other (and the GCs it needs first) can't run inside the
    * snapshot itself, so it's armed just before. Runtimes without it get a plain snapshot.
    */
-  private async prepareHeapSnapshot(): Promise<void> {
+  private async prepareHeapSnapshot(): Promise<boolean> {
     const response = await this.requestApp('Runtime.evaluate', {
       expression: 'require("ns:runtime").prepareHeapSnapshot()',
       returnByValue: true,
       silent: true,
     });
-    const { exceptionDetails } = (response.result ?? {}) as { exceptionDetails?: { exception?: { description?: string } } };
+    const { result, exceptionDetails } = (response.result ?? {}) as {
+      result?: { value?: { armed?: boolean } };
+      exceptionDetails?: { exception?: { description?: string } };
+    };
     if (exceptionDetails && !this.loggedUnpreparedSnapshot) {
       this.loggedUnpreparedSnapshot = true;
       console.log(`[proxy] ${this.targetId}: heap snapshots without the native graph (${exceptionDetails.exception?.description?.split('\n')[0]})`);
     }
+    return result?.value?.armed === true;
   }
 
   /**

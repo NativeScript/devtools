@@ -1,8 +1,10 @@
 /**
- * Edges the runtime adds from a native object to a JS object it holds through a global handle.
- * Those handles are V8 roots, so a JS <-> native cycle would look alive through
- * "(Global handles)" even when nothing outside the cycle holds it; the native side's own
- * edge keeps the object reachable while the native object is.
+ * Edges the runtime adds from a native object to a JS object it holds, per instance, through a
+ * strong global handle. Those handles are V8 roots, so a JS <-> native cycle would look alive
+ * through "(Global handles)" even when nothing outside the cycle holds it; the native side's own
+ * edge keeps the object reachable while the native object is. Class-level edges (Android's
+ * ns:prototype, ns:callSuper, ns:metadata, ns:implementation) are left out: the runtime's class
+ * cache keeps those objects alive with no instance at all.
  */
 const RUNTIME_HANDLE_EDGES = new Set(['ns:block-callback', 'ns:owned', 'ns:state', 'ns:adapter']);
 
