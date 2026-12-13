@@ -17,6 +17,19 @@ Separately, every JS pause already shows the native stack under the JS frames: J
 | JS while native is paused | Commands queue up and run after resume. JS shows nothing about it. | Same. |
 | Exclusive | One JDWP client per process, so Android Studio's debugger can't attach at the same time. | One debugger per process, so Xcode can't attach at the same time. |
 
+## Source for native frames
+
+Native frames are mapped to source by debug info, which plays the role of source maps here:
+- **The app's own code:** a Debug build has DWARF, so LLDB maps addresses to file and line with no setup.
+- **Apple's frameworks:** these ship without source, so their frames show disassembly.
+- **The NativeScript runtime and other prebuilt frameworks:** the build output has their `.dSYM`s. Spotlight doesn't index the build folder, and the runtime's dSYM records paths on the CI machine. Two settings fix that:
+  - `NS_DEVTOOLS_NATIVE_SYMBOLS=<dir>[:<dir>…]` loads every `.dSYM` under the given folders, for example `platforms/ios/build/Debug-iphonesimulator`. LLDB skips any whose UUID doesn't match.
+  - `NS_DEVTOOLS_RUNTIME_SOURCES=<dir>` maps the CI checkout path (`/Users/runner/work/ios/ios`) onto a local copy of the runtime's sources. That copy must be at the commit the framework was built from, or lines will drift. The `@nativescript/ios` version names the CI run, and that run's head commit is the one to use.
+
+  With both set, `tns::Interop::CallFunctionInternal`, `MetadataBuilder::CFunctionCallback`, `TimerState::RunIfEarliest` and the event-loop frames open as their `.mm`/`.cpp` source (checked with `scripts/smoke-lldb.mjs --js-to-native`).
+
+Java frames get lines from each method's JDWP line table. Sources come from the app's `platforms/android` tree; Android framework classes need the SDK's `sources;android-<api>` package installed.
+
 ## Known gaps
 
 **Both platforms**
@@ -40,4 +53,5 @@ Separately, every JS pause already shows the native stack under the JS frames: J
 - Detach on every exit path. If the proxy quits hard while attached, the app is left stopped, and its JS inspector stays dead even after `SIGCONT`.
 - Once, the JS inspector didn't answer again after a JS→native breakpoint; the cause is unknown.
 - Physical devices: they would need `debugserver` through `devicectl`.
+- Finding the runtime's sources without setup: fetch them for the installed `@nativescript/ios` version, and find the app's build folder from the project.
 - Naming the V8 frames in the native stack. Options: `_v8_internal_Print_StackTrace`, a perf map, or the GDB JIT interface.

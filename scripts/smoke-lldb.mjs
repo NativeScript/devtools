@@ -188,10 +188,33 @@ try {
       void manager.primaryPageTarget().runtimeAgent().invoke_evaluate({ expression: 'setTimeout(() => NSTemporaryDirectory(), 0); 1' });
       for (let i = 0; i < 100 && !model.isPaused(); i++) await wait(100);
       if (!model.isPaused()) return { paused: false, set: set.result?.value };
-      const frames = model.debuggerPausedDetails().callFrames.map((frame) => frame.functionName);
-      return { paused: true, set: set.result?.value, frames };
+      const callFrames = model.debuggerPausedDetails().callFrames;
+      const frames = callFrames.map((frame) => `${frame.functionName} ${frame.script?.sourceURL ?? ''}:${frame.location().lineNumber + 1}`);
+      // The first frame inside the NativeScript runtime, shown as its source when symbols resolve.
+      const runtimeFrame = callFrames.find((frame) => frame.functionName.startsWith('tns::'));
+      let runtimeSource = null;
+      if (runtimeFrame) {
+        const UI = await import('./ui/legacy/legacy.js');
+        UI.Context.Context.instance().setFlavor(SDK.DebuggerModel.CallFrame, runtimeFrame);
+        const Common = await import('./core/common/common.js');
+        const Bindings = await import('./models/bindings/bindings.js');
+        const uiLocation = await Bindings.DebuggerWorkspaceBinding.DebuggerWorkspaceBinding.instance().rawLocationToUILocation(runtimeFrame.location());
+        if (uiLocation) await Common.Revealer.reveal(uiLocation);
+        const content = await runtimeFrame.script?.requestContentData();
+        const lines = (content?.text ?? '').split('\n');
+        const line = runtimeFrame.location().lineNumber;
+        runtimeSource = { url: runtimeFrame.script?.sourceURL, line: line + 1, text: lines[line]?.trim() };
+      }
+      return { paused: true, set: set.result?.value, frames, runtimeSource };
     });
     console.log(`info - JS→native breakpoint: ${JSON.stringify(jsToNative, null, 1)}`);
+    if (process.env.NS_DEVTOOLS_RUNTIME_SOURCES) {
+      const source = jsToNative.runtimeSource;
+      check(
+        source?.url?.startsWith('file://') && source.url.endsWith('.mm') && Boolean(source.text) && !source.text.startsWith('//'),
+        `a runtime frame opens as its source (${JSON.stringify(source)})`,
+      );
+    }
     await sleep(1500);
     await devtools.screenshot({ path: path.join(out, 'lldb-js-to-native.png') });
     await devtools.evaluate(async () => {

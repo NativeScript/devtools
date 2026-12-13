@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { run } from '../exec.ts';
 import { DapClient, type DapMessage } from './dap-client.ts';
 
@@ -24,6 +25,39 @@ const STARTUP_GRACE_MS = 3000;
 const USER_STOP_REASONS = new Set(['breakpoint', 'function breakpoint', 'step', 'pause', 'entry']);
 /** Instructions shown before the instruction pointer in a disassembly script. */
 const DISASSEMBLY_CONTEXT = 24;
+/** Where NativeScript's CI checks out the iOS runtime; its dSYM records source paths under it. */
+const RUNTIME_CI_ROOT = '/Users/runner/work/ios/ios';
+const DSYM_SEARCH_DEPTH = 4;
+
+/**
+ * Attach arguments that give LLDB source lines for frames in prebuilt frameworks.
+ * - `NS_DEVTOOLS_NATIVE_SYMBOLS`: directories (separated by `:`) searched for `.dSYM` bundles,
+ *   e.g. the app's `platforms/ios/build/Debug-iphonesimulator`. Spotlight doesn't index build
+ *   folders, so LLDB can't find them by UUID on its own; it skips any whose UUID doesn't match.
+ * - `NS_DEVTOOLS_RUNTIME_SOURCES`: a checkout of the iOS runtime at the commit the framework was
+ *   built from, which the CI paths in its dSYM are mapped onto.
+ */
+async function symbolArguments(): Promise<{ sourceMap?: string[][]; postRunCommands?: string[] }> {
+  const args: { sourceMap?: string[][]; postRunCommands?: string[] } = {};
+  const runtimeSources = process.env.NS_DEVTOOLS_RUNTIME_SOURCES;
+  if (runtimeSources) args.sourceMap = [[RUNTIME_CI_ROOT, runtimeSources]];
+  const dirs = (process.env.NS_DEVTOOLS_NATIVE_SYMBOLS ?? '').split(':').filter(Boolean);
+  const dsyms = (await Promise.all(dirs.map((dir) => findDsyms(dir, DSYM_SEARCH_DEPTH)))).flat();
+  if (dsyms.length) args.postRunCommands = dsyms.map((dsym) => `target symbols add ${JSON.stringify(dsym)}`);
+  return args;
+}
+
+async function findDsyms(dir: string, depth: number): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const path = join(dir, entry.name);
+    if (entry.name.endsWith('.dSYM')) found.push(path);
+    else if (depth > 0 && !entry.name.endsWith('.app')) found.push(...(await findDsyms(path, depth - 1)));
+  }
+  return found;
+}
 
 /**
  * Exposes LLDB, attached to an iOS simulator app, as a worker target that speaks just enough
@@ -104,7 +138,7 @@ class LldbTarget implements ExtraTarget {
       columnsStartAt1: true,
       pathFormat: 'path',
     });
-    await this.dap.call('attach', { pid: this.pid });
+    await this.dap.call('attach', { pid: this.pid, ...(await symbolArguments()) });
     await this.dap.call('configurationDone');
     // A stopped process also freezes the JS inspector, so any stop left over from the attach
     // is resumed; lldb-dap normally resumes after configurationDone and this is then a no-op.
