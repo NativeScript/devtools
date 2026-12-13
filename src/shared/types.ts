@@ -19,10 +19,15 @@ export interface ManualConnectionRequest {
   kind: ManualConnectionKind;
 }
 
+export interface OpenResult {
+  /** Set when the shell could not open a DevTools window itself, for the launcher to open instead. */
+  fallbackUrl?: string;
+}
+
 export interface ShellApi {
   listTargets(): Promise<Target[]>;
   onTargetsChanged(listener: (targets: Target[]) => void): () => void;
-  openTarget(targetId: string): Promise<void>;
-  connectManual(request: ManualConnectionRequest): Promise<void>;
+  openTarget(targetId: string): Promise<OpenResult | void>;
+  connectManual(request: ManualConnectionRequest): Promise<OpenResult | void>;
   proxyInfo(): Promise<{ port: number }>;
 }

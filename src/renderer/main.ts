@@ -1,12 +1,14 @@
-import type { ManualConnectionKind, Platform, ShellApi, Target } from '../shared/types.ts';
+import type { ManualConnectionKind, OpenResult, Platform, ShellApi, Target } from '../shared/types.ts';
+import { httpApi } from './http-api.ts';
 
 declare global {
   interface Window {
-    nsDevtools: ShellApi;
+    /** Set by the Electron preload; absent when a browser loads the launcher from the proxy. */
+    nsDevtools?: ShellApi;
   }
 }
 
-const api = window.nsDevtools;
+const api = window.nsDevtools ?? httpApi();
 const targetsEl = document.getElementById('targets')!;
 const statusEl = document.getElementById('status')!;
 const manualForm = document.getElementById('manual') as HTMLFormElement;
@@ -77,7 +79,7 @@ function renderTarget(target: Target): HTMLLIElement {
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {
-      await api.openTarget(target.id);
+      openFallback(await api.openTarget(target.id));
     } catch (error) {
       statusEl.textContent = errorMessage(error);
     } finally {
@@ -106,6 +108,10 @@ function renderTarget(target: Target): HTMLLIElement {
   return item;
 }
 
+function openFallback(result: OpenResult | void): void {
+  if (result?.fallbackUrl) window.open(result.fallbackUrl, '_blank');
+}
+
 function errorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -117,7 +123,7 @@ manualForm.addEventListener('submit', async (event) => {
   const submit = manualForm.querySelector('button')!;
   submit.disabled = true;
   try {
-    await api.connectManual({ input: manualInput.value, kind: manualKind.value as ManualConnectionKind });
+    openFallback(await api.connectManual({ input: manualInput.value, kind: manualKind.value as ManualConnectionKind }));
   } catch (error) {
     manualError.textContent = errorMessage(error);
     manualError.hidden = false;
