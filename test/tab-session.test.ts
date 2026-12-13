@@ -220,3 +220,31 @@ test('answers DOM.resolveNode with the remote object core looks up', async () =>
     close();
   }
 });
+
+test('arms the runtime for a heap snapshot before forwarding it, and still forwards when it cannot', async () => {
+  const { apps, next, send, close } = await setup();
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
+
+    send({ id: 2, method: 'HeapProfiler.takeHeapSnapshot', params: { reportProgress: true }, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(apps[0].sent.length, 1);
+    const [prepare] = apps[0].sent;
+    assert.equal(prepare.method, 'Runtime.evaluate');
+    assert.match(prepare.params.expression, /prepareHeapSnapshot\(\)/);
+    apps[0].reply({ id: prepare.id, result: { result: { type: 'object', value: { armed: true } } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(apps[0].sent[1], { id: 2, method: 'HeapProfiler.takeHeapSnapshot', params: { reportProgress: true } });
+    apps[0].reply({ id: 2, result: {} });
+    assert.deepEqual((await next((m) => m.id === 2)).result, {});
+
+    send({ id: 3, method: 'HeapProfiler.takeHeapSnapshot', params: {}, sessionId });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    apps[0].reply({ id: apps[0].sent[2].id, result: { result: { type: 'object' }, exceptionDetails: { exception: { description: 'Error: no probe' } } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(apps[0].sent[3].method, 'HeapProfiler.takeHeapSnapshot');
+  } finally {
+    close();
+  }
+});
