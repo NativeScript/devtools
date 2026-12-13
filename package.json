@@ -4,10 +4,14 @@
   "description": "Chrome DevTools shell for NativeScript apps",
   "main": "out/main/index.js",
   "type": "module",
+  "bin": {
+    "nativescript-devtools": "bin/nativescript-devtools.mjs"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
+    "start:browser": "electron-vite build && node bin/nativescript-devtools.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/**/*.test.ts'",
     "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs",
