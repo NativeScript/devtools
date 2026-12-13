@@ -1,33 +1,43 @@
 # Debugging Objective-C, Swift and Java through these DevTools
 
-**Possible, but as a second debugger beside the JS one, not merged into it.** Java is the realistic first step; Objective-C and Swift come later, if ever.
+**It works: both platforms have a prototype that adds a native target next to the JS one in the same DevTools window.** On Android it is a Java target over JDWP. On the iOS simulator it is a native target over LLDB, using `lldb-dap`. Both are opt-in for now:
+- `NS_DEVTOOLS_JAVA_DEBUG=1` turns on Java debugging;
+- `NS_DEVTOOLS_NATIVE_DEBUG=1` turns on LLDB.
+
+Separately, every JS pause already shows the native stack under the JS frames: Java frames on Android, native frames on iOS. That is always on.
 
 ## What exists
 
-| | Java (Android) | ObjC / Swift (iOS) |
+| | Java (Android) | ObjC / Swift (iOS simulator) |
 | --- | --- | --- |
-| Debug protocol | JDWP. Every debuggable app has it: `adb jdwp` lists the pid, and `adb forward tcp:N jdwp:<pid>` connects to it. *Checked on the S20 FE with the debug test app.* | LLDB via `debugserver`. On simulators this is a local process; on devices it goes through `xcrun devicectl` / CoreDevice. LLDB speaks DAP through `lldb-dap`. *From memory, not tried here.* |
-| Can it pause one thread? | Yes. JDWP suspends single threads (`ThreadReference.Suspend`), and breakpoints can suspend only their own thread. | In practice, no. debugserver on Darwin stops the whole process, and LLDB's non-stop mode is not available there. |
-| Effect on the JS inspector | The JS thread is the main thread, so a Java breakpoint on it blocks JS. The inspector socket's own thread keeps running, but evaluate/pause can't run until Java resumes. | A native stop freezes everything, including the inspector's socket thread, so the JS DevTools session hangs until LLDB continues. |
-| Exclusive? | Yes: only one JDWP client per process. Android Studio's debugger and ours can't attach at the same time. | Yes: one debugger per process, so not at the same time as Xcode. |
+| Transport | JDWP, through `adb forward tcp:N jdwp:<pid>`. Any debuggable app has it. The client is `src/main/native-debug/jdwp.ts`. | `xcrun lldb-dap` over stdio, using the Debug Adapter Protocol (DAP), with attach by pid. The client is `src/main/native-debug/dap-client.ts`. |
+| CDP adapter | `java-target.ts`, a `worker` target titled "Java (main)" | `lldb-target.ts`, a `worker` target titled "Native (LLDB)" |
+| Checked on a device or simulator | Pause shows Java frames, with `this`, locals and fields. Step into, over and out work. Line breakpoints in app Java code hit. App sources are served from disk. After resume, the app and its JS keep working. (`scripts/smoke-java-debug.mjs`, S20 FE.) | Pause shows native frames. Locals come from source where it exists; otherwise the frame shows disassembly. Registers are shown. Symbolic breakpoints work, typed as `b <symbol>` in the native Console. After resume, the app and its JS keep working. Stops of up to 60 s were tried. (`scripts/smoke-lldb.mjs`, simulator.) |
+| What pauses | Only the main thread. JDWP suspends single threads. | The whole process, because debugserver on Darwin has no non-stop mode. |
+| JS while native is paused | Commands queue up and run after resume. JS shows nothing about it. | Same. |
+| Exclusive | One JDWP client per process, so Android Studio's debugger can't attach at the same time. | One debugger per process, so Xcode can't attach at the same time. |
 
-## Shapes it could take
+## Known gaps
 
-1. **A separate "Java" target in the same window.** The proxy already plays the tab and auto-attaches the app as a page. It could also attach a second target, like workers appear, backed by a JDWP→CDP adapter in the proxy:
-   - Sources lists the `.java`/`.kt` files from the app's sources;
-   - breakpoints map to `Debugger.setBreakpointByUrl`;
-   - `Debugger.paused` carries Java frames;
-   - scopes and variables come from `StackFrame.GetValues` / `ObjectReference.GetValues`.
+**Both platforms**
+- The JS target should show "paused in native". The plan:
+  - send a synthetic `Debugger.paused` on the JS session;
+  - answer JS commands locally while paused;
+  - map a JS resume to a native resume.
+- Re-attach after the app relaunches.
+- Real breakpoint `locations`, plus `breakpointResolved`.
+- One extra-target hook in `TabSession` instead of two.
 
-   The frontend already handles several targets with their own Sources and Scope. Expect weeks for a usable step/inspect experience; the protocol surface is large but well documented.
-2. **The same for LLDB via DAP.** DAP maps onto CDP's Debugger domain much as JDWP does, but because the whole process freezes, the JS target would have to show "paused in native code" while LLDB holds the process. Higher cost, and less benefit than Xcode, which already does this well.
-3. **No native debugger; native visibility inside the JS one.** Cheaper, and arguably what JS developers want most:
-   - native objects in Scope/Console: the class and key properties of wrappers, as internal properties or custom object previews from the runtime;
-   - the native backtrace on exceptions that cross the boundary;
-   - native logs in the Console (in progress on a branch);
-   - native objects in heap snapshots (in progress).
-4. **One-click hand-off.** From the launcher, "Debug native": attach Android Studio or Xcode/LLDB to the same pid, and tell the user the JS session pauses while native is stopped.
+**Java**
+- `CLASS_PREPARE`, so breakpoints bind on classes that load later.
+- Evaluating expressions.
+- Pausing on exceptions.
+- Kotlin source maps (`SourceDebugExtension`).
+- Framework sources from the SDK.
+- Stepping from the idle main thread only finishes once that thread runs Java again.
 
-## Recommendation
-
-Do 3 and 4 now. Prototype 1 (Java over JDWP) only if users ask to step through Java plugin code without Android Studio. Skip 2: Xcode is the better tool for Objective-C and Swift, and a process-wide stop works against the JS session.
+**LLDB**
+- Detach on every exit path. If the proxy quits hard while attached, the app is left stopped, and its JS inspector stays dead even after `SIGCONT`.
+- Once, the JS inspector didn't answer again after a JS→native breakpoint; the cause is unknown.
+- Physical devices: they would need `debugserver` through `devicectl`.
+- Naming the V8 frames in the native stack. Options: `_v8_internal_Print_StackTrace`, a perf map, or the GDB JIT interface.
