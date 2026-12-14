@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import type { ManualConnectionRequest } from '../shared/types.ts';
 import { DevtoolsWindows } from './devtools-windows.ts';
 import { delay } from './exec.ts';
-import { resolveAngularDevtoolsDist, resolveFrontendDist } from './frontend.ts';
+import { resolveFrontendDist } from './frontend.ts';
 import { startProxyServer, type ProxyServer } from './proxy/server.ts';
 import { createShell } from './shell.ts';
 
@@ -72,7 +72,6 @@ async function main(): Promise<void> {
     preferredPort: Number(process.env.NS_DEVTOOLS_PORT) || DEFAULT_PROXY_PORT,
     logTraffic: process.env.NS_DEVTOOLS_LOG_CDP === '1',
     frontendDist,
-    angularDevtoolsDist: resolveAngularDevtoolsDist(app.getAppPath()),
     launcher: { root: existsSync(path.join(launcherRoot, 'index.html')) ? launcherRoot : null, actions },
   });
   console.log(`[proxy] listening on http://127.0.0.1:${proxy.port}/json/list`);

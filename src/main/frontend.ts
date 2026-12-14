@@ -15,15 +15,6 @@ export function resolveFrontendDist(appRoot: string): string | null {
 }
 
 /**
- * Finds the Angular DevTools UI build hosted by the frontend's Angular panel:
- * `NS_DEVTOOLS_ANGULAR_UI_PATH` when set, else the copy vendored into this repo.
- */
-export function resolveAngularDevtoolsDist(appRoot: string): string | null {
-  const candidates = [process.env.NS_DEVTOOLS_ANGULAR_UI_PATH, path.join(appRoot, 'vendor', 'angular-devtools')];
-  return candidates.find((dir): dir is string => Boolean(dir) && existsSync(path.join(dir!, 'index.html'))) ?? null;
-}
-
-/**
  * Builds the DevTools frontend URL for a proxy tab endpoint (see TabSession). Every window gets
  * its URL from here.
  */

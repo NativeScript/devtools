@@ -98,36 +98,30 @@ Pass `--serial <adb serial>` instead of `--udid` for Android.
 
 ### Frontend builds
 
-Two builds live outside this repo for now. The shell looks for each in an env var, then in
-`vendor/`:
+The DevTools frontend comes from [NativeScript/devtools-frontend](https://github.com/NativeScript/devtools-frontend),
+a fork of Chrome's DevTools frontend that follows a Chromium release branch (`chromium/8078`,
+matching Electron's Chromium 156) and carries the NativeScript entrypoint and panels, including a
+prebuilt Angular DevTools.
 
-| Env var | Vendored at | What |
-|---|---|---|
-| `NS_DEVTOOLS_FRONTEND_PATH` | `vendor/devtools-frontend` | `out/Default/gen/front_end` of the devtools-frontend fork (branch `ns/main`, based on upstream `chromium/8078` to match Electron's Chromium 156) |
-| `NS_DEVTOOLS_ANGULAR_UI_PATH` | `vendor/angular-devtools` | Angular DevTools UI from the angular/angular fork (branch `ns-devtools`, `devtools/projects/shell-nativescript`) |
+`frontend.json` pins one of its GitHub releases by tag and SHA-256. `npm run dev`, `npm run build`
+and `npm start` first run `scripts/fetch-frontend.mjs`, which downloads that release into
+`vendor/devtools-frontend` (gitignored) when it isn't there yet and checks its checksum. Nothing
+runs at install time. `npm run fetch-frontend` downloads it again.
 
-`npm run link-builds` symlinks both into `vendor/` (gitignored) from the default sibling checkouts,
-or from `--frontend <dir>` / `--angular-ui <dir>`. Without the frontend build, windows fall back to
-Electron's bundled DevTools, which has no Angular tab and still shows the browser panels.
-
-Rebuilding the DevTools frontend (needs depot_tools on `PATH`):
+To work on the frontend itself, build the fork (a gclient checkout, with depot_tools on `PATH`) and
+point the shell at the build, either with `NS_DEVTOOLS_FRONTEND_PATH` or by symlinking it into
+`vendor/` with `npm run link-builds` (default `../ns-devtools-frontend/devtools-frontend`, or
+`--frontend <dir>`). The fetch script leaves a symlinked `vendor/devtools-frontend` alone.
 
 ```sh
-cd ../ns-devtools-frontend/devtools-frontend   # gclient checkout, branch ns/main
+cd ../ns-devtools-frontend/devtools-frontend   # gclient checkout of NativeScript/devtools-frontend
 gn gen out/Default && autoninja -C out/Default  # output: out/Default/gen/front_end
 ```
 
-Rebuilding Angular DevTools for NativeScript (in the angular/angular worktree, branch `ns-devtools`):
-
-```sh
-BAZELISK=../angular-angular/node_modules/.bin/bazelisk
-$BAZELISK build //devtools/projects/shell-nativescript/src/ui:angular-devtools-ui
-$BAZELISK build --//devtools:debug=true //devtools/projects/shell-nativescript/src/backend:backend_bundle
-```
-
-Copy the UI output into `dist-ns/angular-devtools-ui/` (what `link-builds` points at). The backend
-bundle goes next to it as `dist-ns/angular-devtools-ui/ns-backend.js`, where the Angular panel fetches
-it to inject into the app.
+To release a new frontend, push a `release-<chromium branch>.<n>` tag to the fork. Its workflow
+publishes the build, and `frontend.json` gets the new tag and the SHA-256 from the release's
+`devtools-frontend.tar.gz.sha256`. The fork's README describes syncing with upstream and where the
+Angular DevTools build comes from.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
 proxy port (default 9339; a random port if that one is busy).
@@ -251,27 +245,19 @@ second, with a warning saying how many were dropped. `NS_DEVTOOLS_NATIVE_LOGS=0`
 ### Angular DevTools
 
 - **In the app:** the Angular DevTools backend, built for NativeScript.
-  - It walks the NativeScript view tree through Angular's `ng` debug API.
+  - It finds the app's windows, their root views and the modals over them through `nscore`, the
+    dev-mode global `@nativescript/core` publishes (NativeScript/NativeScript#11778).
+  - The component tree comes from `ng.getComponentForest()`, which `@nativescript/angular`
+    publishes in development mode (NativeScript/angular#208). With versions that lack it, the
+    backend walks the view tree itself through Angular's `ng` debug API.
   - It sends messages through a CDP binding (`__nsNgDevtoolsSend`) and receives them on
     `globalThis.__nsNgDevtoolsReceive`.
-  - It starts from `__inspector.getRootView()`, which `@nativescript/core` publishes in debug builds
-    (NativeScript/NativeScript#11689, not merged yet).
-- **In DevTools:** the frontend's Angular panel loads the UI from `/angular-devtools/` in an iframe
-  and relays between the iframe and the app.
-  - Each time an app process attaches, it adds the binding. If the app is in Angular dev mode and
-    has no backend yet, it injects `/angular-devtools/ns-backend.js` with `Runtime.evaluate`. The app
-    needs no code of its own.
+- **In DevTools:** the frontend's Angular panel shows the Angular DevTools UI, which ships with
+  the frontend in `third_party/angular-devtools`, in an iframe and relays between it and the app.
+  - Each time an app process attaches, it adds the binding. If the app is in Angular dev mode,
+    publishes `nscore` and has no backend yet, the panel injects the backend with
+    `Runtime.evaluate`. The app needs no code of its own.
   - Only then does it (re)load the UI, so an app restart gets a fresh UI.
-
-With a `@nativescript/core` that lacks `__inspector.getRootView`, import the backend in `main.ts`
-before bootstrapping:
-
-```ts
-import { Application } from '@nativescript/core';
-(globalThis as any).__nsDevtoolsGetRootView = () => Application.getRootView();
-// ns-angular-devtools-backend.js is the shell-nativescript backend_bundle, copied into the app.
-if (__DEV__) require('./ns-angular-devtools-backend.js');
-```
 
 ### Node references
 

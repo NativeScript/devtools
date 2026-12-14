@@ -8,15 +8,16 @@
     "nativescript-devtools": "bin/nativescript-devtools.mjs"
   },
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
-    "start": "electron-vite preview",
-    "start:browser": "electron-vite build && node bin/nativescript-devtools.mjs",
+    "dev": "node scripts/fetch-frontend.mjs && electron-vite dev",
+    "build": "node scripts/fetch-frontend.mjs && electron-vite build",
+    "start": "node scripts/fetch-frontend.mjs && electron-vite preview",
+    "start:browser": "npm run build && node bin/nativescript-devtools.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/**/*.test.ts'",
     "smoke:ios": "npm run build && node scripts/smoke-ios-simulator.mjs",
     "smoke:angular": "npm run build && node scripts/smoke-angular.mjs",
     "link-builds": "node scripts/link-builds.mjs",
+    "fetch-frontend": "node scripts/fetch-frontend.mjs --force",
     "build:native": "swift build -c release --package-path native/sim-capture"
   },
   "repository": {

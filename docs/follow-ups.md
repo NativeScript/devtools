@@ -75,12 +75,11 @@ From the 2021 placeholder README:
 
 ## Shell and frontend
 
-- **Distribution:**
-  - release (`is_official_build`) frontend build instead of the 472 MB debug build;
-  - vendor or download the two builds;
-  - package the Electron app.
-- **Repos:** decide where the devtools-frontend fork (`ns/main`) and the angular/angular fork
-  (`ns-devtools`) live, and push them; both exist only as local commits.
+- **Distribution:** package the Electron app. The frontend is a pinned release of
+  NativeScript/devtools-frontend (`frontend.json`).
+- **Angular DevTools source:** the build vendored in the frontend fork comes from an
+  angular/angular fork (`ns-devtools`) that exists only as local commits. Push it somewhere public,
+  or propose its CDP transport upstream as a generic shell.
 - **CLI hook:** have `ns run`/`ns debug` tell the shell which app to open instead of relying on
   discovery. The hook could also make the app wait for the debugger on launch, which closes the
   early-startup gap after restarts.

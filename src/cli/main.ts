@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { OpenResult, Target } from '../shared/types.ts';
 import { delay } from '../main/exec.ts';
-import { resolveAngularDevtoolsDist, resolveFrontendDist } from '../main/frontend.ts';
+import { resolveFrontendDist } from '../main/frontend.ts';
 import { startProxyServer, type ProxyServer } from '../main/proxy/server.ts';
 import { createShell } from '../main/shell.ts';
 import { AppWindowLauncher, browserProfileDir, findChromium } from './browser.ts';
@@ -26,7 +26,7 @@ Options:
   --browser <path>    Chromium-based browser executable to use
   -h, --help          Show this help
 
-Environment: NS_DEVTOOLS_FRONTEND_PATH, NS_DEVTOOLS_ANGULAR_UI_PATH, NS_DEVTOOLS_SIM_CAPTURE,
+Environment: NS_DEVTOOLS_FRONTEND_PATH, NS_DEVTOOLS_SIM_CAPTURE,
 NS_DEVTOOLS_LOG_CDP=1, NS_DEVTOOLS_BROWSER (see README).`;
 
 export async function main(argv: string[]): Promise<void> {
@@ -81,7 +81,6 @@ export async function main(argv: string[]): Promise<void> {
     preferredPort,
     logTraffic: process.env.NS_DEVTOOLS_LOG_CDP === '1',
     frontendDist,
-    angularDevtoolsDist: resolveAngularDevtoolsDist(PACKAGE_ROOT),
     launcher: { root: existsSync(path.join(launcherRoot, 'index.html')) ? launcherRoot : null, actions },
   });
   const launcherUrl = `http://127.0.0.1:${proxy.port}/launcher/`;
