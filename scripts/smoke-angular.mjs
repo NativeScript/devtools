@@ -7,9 +7,9 @@
 //     --ng-bundle <angular app id> --plain-bundle <non-Angular app id>
 //
 // The Angular app may import the backend, or leave it to the panel to inject (needs a
-// @nativescript/core with `__inspector.getRootView`); --expect-injected checks for the latter.
+// @nativescript/core that publishes `nscore`); --expect-injected checks for the latter.
 //
-// Needs NS_DEVTOOLS_FRONTEND_PATH and NS_DEVTOOLS_ANGULAR_UI_PATH (or vendored copies). Apps on the
+// Needs NS_DEVTOOLS_FRONTEND_PATH (or the vendored frontend). Apps on the
 // same simulator suspend each other when backgrounded, so the app under test is relaunched first.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
@@ -76,7 +76,7 @@ async function openAngularPanel(app, launcher, bundle) {
 /** The Angular DevTools UI iframe, once it has (re)loaded. */
 async function uiFrame(devtools) {
   for (let attempt = 0; attempt < 60; attempt++) {
-    const frame = devtools.frames().find((candidate) => candidate.url().includes('/angular-devtools/index.html'));
+    const frame = devtools.frames().find((candidate) => candidate.url().includes('/third_party/angular-devtools/package/index.html'));
     if (frame) return frame;
     await sleep(250);
   }
@@ -119,10 +119,10 @@ try {
       const target = pageTarget();
       const injected = () => target.model(SDK.DebuggerModel.DebuggerModel).scripts().some((s) => s.sourceURL === 'ns-angular-devtools-backend.js');
       for (let i = 0; i < 40 && !injected(); i++) await new Promise((resolve) => setTimeout(resolve, 250));
-      const response = await target.runtimeAgent().invoke_evaluate({ expression: 'typeof globalThis.__nsDevtoolsGetRootView', returnByValue: true });
-      return { injected: injected(), appAccessor: response.result?.value };
+      const response = await target.runtimeAgent().invoke_evaluate({ expression: 'typeof globalThis.nscore?.getWindows', returnByValue: true });
+      return { injected: injected(), nscore: response.result?.value };
     });
-    check(scripts.injected && scripts.appAccessor === 'undefined', `the panel injected the backend into an app without the workaround (${JSON.stringify(scripts)})`);
+    check(scripts.injected && scripts.nscore === 'function', `the panel injected the backend into an app whose core publishes nscore (${JSON.stringify(scripts)})`);
   }
   // The UI reopens on the last sub-tab it showed (kept in localStorage).
   check(await waitForText(devtools, 'Components', 30000), 'Angular DevTools UI loaded');
@@ -164,7 +164,7 @@ try {
           try { component = ng.getComponent(view); } catch {}
           view.eachChildView?.((child) => { walk(child); return !component; });
         };
-        walk((globalThis.__inspector?.getRootView ?? globalThis.__nsDevtoolsGetRootView)());
+        for (const window of nscore.getWindows()) walk(window.rootView);
         if (component) ng.applyChanges(component);
         return Boolean(component);
       })()`,
@@ -185,7 +185,7 @@ try {
   let reloaded = false;
   for (let attempt = 0; attempt < 60 && !reloaded; attempt++) {
     await sleep(500);
-    reloaded = devtools.frames().some((f) => f.url().includes('/angular-devtools/index.html') && f.url() !== frameBefore);
+    reloaded = devtools.frames().some((f) => f.url().includes('/third_party/angular-devtools/package/index.html') && f.url() !== frameBefore);
   }
   check(reloaded, 'Angular UI reloaded for the relaunched app');
   check(await waitForText(devtools, 'PersonComponent', 30000), 'component tree is back after the restart');

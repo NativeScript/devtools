@@ -14,8 +14,6 @@ const INSPECTOR_PATH = '/inspector/';
 /** For frontends running with targetType=tab; survives app restarts (see TabSession). */
 const TAB_PATH = '/tab/';
 const FRONTEND_PATH = '/frontend/';
-/** Loaded by the frontend's Angular panel, from the same origin so it can postMessage freely. */
-const ANGULAR_DEVTOOLS_PATH = '/angular-devtools/';
 const LAUNCHER_PATH = '/launcher/';
 const MAX_API_BODY_BYTES = 64 * 1024;
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -42,8 +40,6 @@ export interface ProxyOptions {
   logTraffic: boolean;
   /** Directory of the NativeScript DevTools frontend build, served under /frontend/. */
   frontendDist: string | null;
-  /** Directory of the Angular DevTools UI build, served under /angular-devtools/. */
-  angularDevtoolsDist: string | null;
   /** Serves the launcher UI under /launcher/ and its HTTP API under /api/. */
   launcher?: {
     /** Built launcher (`out/renderer`); null when it has not been built. */
@@ -68,7 +64,6 @@ export async function startProxyServer(registry: TargetRegistry, options: ProxyO
     devtoolsFrontendUrl(tabWebSocketUrl(targetId), options.frontendDist ? `http://127.0.0.1:${port}${FRONTEND_PATH.slice(0, -1)}` : null);
   const staticRoots = new Map<string, string>();
   if (options.frontendDist) staticRoots.set(FRONTEND_PATH, options.frontendDist);
-  if (options.angularDevtoolsDist) staticRoots.set(ANGULAR_DEVTOOLS_PATH, options.angularDevtoolsDist);
   const isAllowedOrigin = (origin: string | undefined) =>
     origin === undefined || ALLOWED_ORIGINS.has(origin) || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
 

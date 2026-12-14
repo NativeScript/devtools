@@ -20,7 +20,6 @@ async function startServer() {
     preferredPort: 0,
     logTraffic: false,
     frontendDist: null,
-    angularDevtoolsDist: null,
     launcher: {
       root: null,
       actions: {

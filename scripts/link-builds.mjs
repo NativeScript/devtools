@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Points vendor/devtools-frontend and vendor/angular-devtools at local builds, so `npm start` and
-// `npm run dev` use them without env vars. Defaults assume sibling checkouts:
-//   ../ns-devtools-frontend/devtools-frontend      (devtools-frontend fork, branch ns/main)
-//   ../angular-angular.worktrees/ns-devtools       (angular/angular fork, branch ns-devtools)
+// Points vendor/devtools-frontend at a local build of NativeScript/devtools-frontend instead of the
+// pinned release, so `npm start` and `npm run dev` use it without env vars. Defaults to the sibling
+// checkout ../ns-devtools-frontend/devtools-frontend.
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -11,13 +10,11 @@ const repo = path.resolve(import.meta.dirname, '..');
 const { values } = parseArgs({
   options: {
     frontend: { type: 'string', default: path.resolve(repo, '../ns-devtools-frontend/devtools-frontend/out/Default/gen/front_end') },
-    'angular-ui': { type: 'string', default: path.resolve(repo, '../angular-angular.worktrees/ns-devtools/dist-ns/angular-devtools-ui') },
   },
 });
 
 const links = [
   { name: 'devtools-frontend', target: path.resolve(values.frontend), marker: 'ns_app.html' },
-  { name: 'angular-devtools', target: path.resolve(values['angular-ui']), marker: 'index.html' },
 ];
 
 mkdirSync(path.join(repo, 'vendor'), { recursive: true });
