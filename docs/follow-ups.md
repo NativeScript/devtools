@@ -8,6 +8,16 @@ From the 2021 placeholder README:
 - publish the Electron app as `@nativescript/devtools`;
 - phase 2: CSS edits from the DevTools UI, following Teodor's CSS exploration.
 
+## Releases
+
+What's merged but not yet released, and what each release unlocks:
+- **`@nativescript/core` with `nscore`** (NativeScript/NativeScript#11778). The Angular panel only
+  injects its backend into apps whose core publishes `nscore`.
+- **`@nativescript/angular` with `ng.getComponentForest`** (NativeScript/angular#208). Older
+  versions still work: the backend then walks the view tree itself.
+- **The runtimes with `prepareHeapSnapshot`** (NativeScript/ios#644, NativeScript/android#2192),
+  for native objects in heap snapshots. Its types are in `@nativescript/runtime-types` 9.2.0.
+
 ## Node references
 
 - **Answer `DOM.resolveNode` in the runtimes** (`V8InspectorSession::wrapObject`), so it also works
@@ -25,9 +35,14 @@ From the 2021 placeholder README:
   `WeakRef`s. This needs an upstream backend change (strong refs, or re-resolve by element).
 - **Control-flow blocks** (`@for`/`@defer`) are not in the tree; the walker doesn't use
   `ɵgetControlFlowBlocks`.
-- **Upstream the small Angular DevTools edits** on the `ns-devtools` branch:
-  - the null guard in `directive-forest/index.ts`;
-  - relative asset paths in `angie` and `icon`.
+- **Drop the Angular DevTools patches once upstream has them.** NativeScript/devtools-frontend
+  builds Angular DevTools from upstream angular/angular, with two fixes as patches:
+  angular/angular#72490 (directive-only nodes in `getComponentForest`) and #72491 (relative asset
+  URLs). Once both are merged, move `Revision` in
+  `front_end/third_party/angular-devtools/README.chromium` past them, delete the patches, and run
+  its `build.sh`.
+- **Shrink the backend once older `@nativescript/angular` versions are dropped.** Its own walk of
+  the view tree is only a fallback for apps without `ng.getComponentForest`.
 - **Bundled `@angular/core` copy.** The backend bundle has its own copy (459 KB minified), loaded
   before the app's. Check that an externalized build against the app's Angular works.
 
@@ -59,8 +74,6 @@ From the 2021 placeholder README:
 
 ## Runtime
 
-- **Get NativeScript/ios#612 merged.** It fixes the crash on a `debugger` hit inside
-  `Runtime.evaluate`.
 - **`WorkerInspectorClient`** likely has a related session-reset problem in `DrainIncoming`.
 - **Check the Android runtime** for the same pause-inside-dispatch problem.
 - **Android re-dispatches events as commands.** `inspectorSendEventCallback` sends the event and then
@@ -69,17 +82,24 @@ From the 2021 placeholder README:
 
 ## Webpack
 
-- **Prerelease core loses the inspector modules on Android.** `shouldIncludeInspectorModules` checks
-  core against `>=8.7.0` without `includePrerelease`, so any `@next` core has no Elements or Network
-  on Android.
+- **Get NativeScript/NativeScript#11808 merged.** Without it, an Android build against a prerelease
+  core (`@next`, alpha, rc) leaves out the inspector modules, so there's no Elements or Network
+  panel: `shouldIncludeInspectorModules` checks `>=8.7.0` without `includePrerelease`. Vite isn't
+  affected, since it imports the inspector modules in every dev build.
 
 ## Shell and frontend
 
-- **Distribution:** package the Electron app. The frontend is a pinned release of
-  NativeScript/devtools-frontend (`frontend.json`).
-- **Angular DevTools source:** the build vendored in the frontend fork comes from an
-  angular/angular fork (`ns-devtools`) that exists only as local commits. Push it somewhere public,
-  or propose its CDP transport upstream as a generic shell.
+- **Distribution:** package and publish the app. `@nativescript/devtools` on npm is still the 2021
+  placeholder (0.0.1). Either:
+  - an npm package with Electron as a dependency and a `nativescript-devtools` command, with the
+    frontend release bundled in when publishing from CI (no install-time scripts);
+  - or signed and notarized desktop builds.
+  The frontend is a pinned release of NativeScript/devtools-frontend (`frontend.json`).
+- **Upstream a generic Angular DevTools shell.** NativeScript's shell lives in
+  NativeScript/devtools-frontend. A shell upstream for hosts that aren't browser extensions would
+  need:
+  - a hook for finding the app and its version without the DOM (`[ng-version]` today);
+  - a setting to turn off the canvas features.
 - **CLI hook:** have `ns run`/`ns debug` tell the shell which app to open instead of relying on
   discovery. The hook could also make the app wait for the debugger on launch, which closes the
   early-startup gap after restarts.
