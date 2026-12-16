@@ -222,25 +222,39 @@ test('leaves screencasts to the app when the target has no host capture', async 
   }
 });
 
-test('answers DOM.resolveNode with the remote object core looks up', async () => {
+test('passes DOM.resolveNode to the app, and looks the view up when the app has no object for it', async () => {
   const { apps, next, send, close } = await setup();
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   try {
     send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
     const { sessionId } = (await next((m) => m.method === 'Target.attachedToTarget')).params;
 
-    send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 7, objectGroup: 'elements' }, sessionId });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const [evaluate] = apps[0].sent;
+    send({ id: 2, method: 'DOM.resolveNode', params: { nodeId: 6, objectGroup: 'elements' }, sessionId });
+    await settle();
+    const [native] = apps[0].sent;
+    assert.equal(native.method, 'DOM.resolveNode');
+    assert.deepEqual(native.params, { nodeId: 6, objectGroup: 'elements' });
+    apps[0].reply({ id: native.id, result: { object: { type: 'object', subtype: 'node', objectId: '1.1.0' } } });
+    assert.deepEqual((await next((m) => m.id === 2)).result, { object: { type: 'object', subtype: 'node', objectId: '1.1.0' } });
+    assert.equal(apps[0].sent.length, 1);
+
+    send({ id: 3, method: 'DOM.resolveNode', params: { nodeId: 7, objectGroup: 'elements' }, sessionId });
+    await settle();
+    apps[0].reply({ id: apps[0].sent[1].id, result: null });
+    await settle();
+    const evaluate = apps[0].sent[2];
     assert.equal(evaluate.method, 'Runtime.evaluate');
     assert.match(evaluate.params.expression, /getViewById\?\.\(7\)$/);
     assert.equal(evaluate.params.objectGroup, 'elements');
     apps[0].reply({ id: evaluate.id, result: { result: { type: 'object', className: 'Label', objectId: '1.1.1' } } });
-    assert.deepEqual((await next((m) => m.id === 2)).result, { object: { type: 'object', className: 'Label', objectId: '1.1.1' } });
+    assert.deepEqual((await next((m) => m.id === 3)).result, { object: { type: 'object', className: 'Label', objectId: '1.1.1' } });
 
-    send({ id: 3, method: 'DOM.resolveNode', params: { backendNodeId: 8 }, sessionId });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    apps[0].reply({ id: apps[0].sent[1].id, result: { result: { type: 'undefined' } } });
-    assert.ok((await next((m) => m.id === 3)).error);
+    send({ id: 4, method: 'DOM.resolveNode', params: { backendNodeId: 8 }, sessionId });
+    await settle();
+    apps[0].reply({ id: apps[0].sent[3].id, error: { code: -32000, message: 'No node with the given id found' } });
+    await settle();
+    apps[0].reply({ id: apps[0].sent[4].id, result: { result: { type: 'undefined' } } });
+    assert.ok((await next((m) => m.id === 4)).error);
   } finally {
     close();
   }

@@ -160,11 +160,17 @@ export class TabSession {
   }
 
   /**
-   * The app's DOM domain is JavaScript and can't hand out V8 object ids, but `@nativescript/core`
-   * publishes a lookup that `Runtime.evaluate` can turn into a remote object.
+   * Runtimes with `ns:inspector` answer `DOM.resolveNode` themselves. On the others, the app's DOM
+   * domain can't hand out V8 object ids and answers null, but `@nativescript/core` publishes a
+   * lookup that `Runtime.evaluate` can turn into a remote object.
    */
   private async resolveNode(message: CdpMessage): Promise<void> {
     const params = (message.params ?? {}) as { nodeId?: number; backendNodeId?: number; objectGroup?: string };
+    const native = await this.requestApp('DOM.resolveNode', params);
+    if ((native.result as { object?: { objectId?: string } } | undefined)?.object?.objectId) {
+      this.reply(message, { result: native.result });
+      return;
+    }
     const nodeId = Number(params.nodeId ?? params.backendNodeId);
     const response = await this.requestApp('Runtime.evaluate', {
       expression: `globalThis.__inspector?.getViewById?.(${nodeId})`,
