@@ -15,8 +15,9 @@ const PACKAGE_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
 const USAGE = `Usage: nativescript-devtools [options]
 
-Lists running NativeScript apps and opens Chrome DevTools for them in your installed
-Chrome, Edge or Chromium (app mode, separate profile).
+Lists running NativeScript apps and opens Chrome DevTools for them in your default
+browser when it is Chromium-based, else an installed Chrome, Chromium, Edge, Brave or
+Vivaldi (app mode, separate profile).
 
 Options:
   --port <n>          Proxy and launcher port (default ${DEFAULT_PORT}; a free one if busy)
@@ -90,7 +91,7 @@ export async function main(argv: string[]): Promise<void> {
     console.warn('[launcher] not built; run `npm run build` (the proxy and /json/list still work)');
   }
   if (!frontendDist) console.warn('[devtools] no DevTools frontend build found; see README "Frontend builds"');
-  console.log(browser ? `[browser] ${browser.executable}` : '[browser] no Chrome, Edge or Chromium found; open the URLs above yourself');
+  console.log(browser ? `[browser] ${browser.executable}` : '[browser] no Chromium-based browser found; open the URLs above yourself');
 
   let stopping = false;
   const shutdown = () => {

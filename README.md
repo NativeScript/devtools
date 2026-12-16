@@ -20,8 +20,8 @@ npm run build && npm start
 
 ### Without Electron (browser mode)
 
-Like React Native's debugger, the shell can also run as a plain Node process that reuses the
-Chrome, Edge or Chromium you already have:
+Like React Native's debugger, the shell can also run as a plain Node process that reuses a
+Chromium-based browser you already have:
 
 ```sh
 npm install && npm run build          # builds the launcher UI into out/renderer
@@ -43,10 +43,16 @@ instance.
 | `--inspect <id>` | open DevTools for a target as soon as it is listed: an id from `/json/list`, or an app id when it runs on one device only |
 | `--browser <path>` | browser executable (or `NS_DEVTOOLS_BROWSER`) |
 
-The browser is looked up the way React Native does it: Google Chrome, Chrome Canary, Chromium and
-Microsoft Edge app bundles on macOS; `google-chrome`/`chromium`/`microsoft-edge` on `PATH` on Linux;
-the usual install folders on Windows. Without one, the CLI prints the URLs and the launcher opens
-DevTools in a normal tab of whatever browser it runs in; use a Chromium-based one.
+The CLI uses your default browser when it is Chromium-based: Chrome, Chrome Canary, Chromium,
+Edge, Brave or Vivaldi. It reads the default from LaunchServices on macOS, from the `https`
+`UserChoice` on Windows, and from `xdg-settings` on Linux. Otherwise (Safari or Firefox, for
+instance) it uses the first of those it finds installed:
+- macOS: the app bundles in `/Applications` or `~/Applications`;
+- Windows: the usual install folders;
+- Linux: `google-chrome`, `chromium`, `microsoft-edge`, `brave-browser` and so on, on `PATH`.
+
+Without one, the CLI prints the URLs and the launcher opens DevTools in a normal tab of whatever
+browser it runs in; use a Chromium-based one.
 
 The launcher talks to the shell over `/api/` (`GET /api/targets`, `POST /api/targets/open`,
 `POST /api/manual`) instead of Electron IPC; it polls for target changes every 2 s. POSTs are only
