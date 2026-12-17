@@ -33,7 +33,8 @@ export function truncate(text: string, max = MAX_LINE_LENGTH): string {
 
 /**
  * Passes at most `max` entries per window; the first entry after a window that dropped some
- * is preceded by a warning saying how many.
+ * is preceded by a notice saying how many. The notice is `info` so that it doesn't count as a
+ * warning in the Console.
  */
 export class LogRateLimiter {
   private windowStart = -Infinity;
@@ -72,7 +73,7 @@ export class LogRateLimiter {
     if (this.dropped === 0) return null;
     const notice: NativeLogEntry = {
       source: 'other',
-      level: 'warning',
+      level: 'info',
       text: `${this.dropped} native log lines dropped (more than ${this.max} per ${this.windowMs} ms)`,
       timestamp: this.now(),
     };
