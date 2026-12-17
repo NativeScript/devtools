@@ -81,7 +81,8 @@ Each JPEG is a complete, self-contained baseline JPEG with its own quantisation 
   landscape UI sideways, and `pointWidth`/`pointHeight` stay portrait. There is no orientation
   field yet.
 - Only the main display (`displayClass` 0) is captured. External/secondary displays are ignored.
-- The private API was checked only on Xcode 26.3 (CoreSimulator 1051.17.8). Every selector is
+- The private API was checked only on Xcode 26.3 (CoreSimulator 1051.17.8) and Xcode 27.2
+  (CoreSimulator 1174.21, iOS 27.2 simulator, 2026-12-16). Every selector is
   checked with `respondsToSelector:` before use. Every call is wrapped in `@try/@catch`. A missing
   selector exits with code 4 and names the selector. The pre-`SimScreen` callback API is kept as
   a fallback; to force it, set `SIM_CAPTURE_LEGACY_CALLBACKS=1`.
