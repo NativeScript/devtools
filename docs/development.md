@@ -333,12 +333,14 @@ follows:
 - **Android:** `adb logcat --pid=<pid> -T 150 -v epoch`, so the process's last 150 lines, then live.
   Lines tagged `JS` are left out, since that is where the runtime writes `console.*`, as are the
   inspector's own (`V8Inspector`, `{N}.v8-inspector`).
-- **iOS simulator:** `log stream --style ndjson --level debug --process <pid>` in the simulator,
+- **iOS simulator:** `log stream --style ndjson --level info --process <pid>` in the simulator,
   live only. Lines without a subsystem that start with `CONSOLE <LEVEL>` are left out, for the same reason.
+  `NS_DEVTOOLS_NATIVE_LOG_LEVEL` sets the level: `debug` adds debug lines (shown as verbose),
+  `default` keeps only Default, Error and Fault.
 
 The stream follows the process: an app restart re-attaches the page, and the new session's
 `Log.enable` starts a stream for the new pid. Lines are capped at 4000 characters and 200 per
-second, with a warning saying how many were dropped. `NS_DEVTOOLS_NATIVE_LOGS=0` turns it off.
+second, with an info line saying how many were dropped. `NS_DEVTOOLS_NATIVE_LOGS=0` turns it off.
 
 ### Angular DevTools
 
