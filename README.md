@@ -56,8 +56,10 @@ node bin/nativescript-devtools.mjs    # or `npm run start:browser`, or `npm link
 ```
 
 It starts the same proxy and target discovery, serves the launcher at
-`http://127.0.0.1:9339/launcher/` (`/` redirects there), and opens it and every DevTools window as
-a Chromium app window (`--app=…/frontend/ns_app.html?ws=…`). The browser runs on a profile of its
+`http://127.0.0.1:9339/launcher/` (`/` redirects there), and opens it as a Chromium app window
+(`--app=…`). The launcher opens each DevTools window (`…/frontend/ns_app.html?ws=…`) as a 1280×820
+popup, which an app window shows without browser chrome; `--inspect` opens it as an app window of
+its own. The browser runs on a profile of its
 own (`~/Library/Application Support/nativescript-devtools/browser-profile` on macOS,
 `$XDG_CONFIG_HOME/nativescript-devtools` on Linux, `%LOCALAPPDATA%\nativescript-devtools` on
 Windows), so it never touches your own profile. Stopping the CLI (Ctrl+C) quits that browser
@@ -79,7 +81,7 @@ instance) it uses the first of those it finds installed:
 - Windows: the usual install folders;
 - Linux: `google-chrome`, `chromium`, `microsoft-edge`, `brave-browser` and so on, on `PATH`.
 
-Without one, the CLI prints the URLs and the launcher opens DevTools in a normal tab of whatever
+Without one, the CLI prints the URLs and the launcher opens DevTools in a popup of whatever
 browser it runs in; use a Chromium-based one.
 
 The launcher talks to the shell over `/api/` (`GET /api/targets`, `POST /api/targets/open`,

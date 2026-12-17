@@ -20,8 +20,8 @@ export interface ManualConnectionRequest {
 }
 
 export interface OpenResult {
-  /** Set when the shell could not open a DevTools window itself, for the launcher to open instead. */
-  fallbackUrl?: string;
+  /** Set when the launcher, not the shell, opens the DevTools window: in browser mode. */
+  url?: string;
 }
 
 export interface ShellApi {
