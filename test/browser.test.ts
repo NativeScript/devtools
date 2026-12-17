@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  appWindowArgs,
   chromiumForBundleId,
   chromiumForDesktopFile,
   chromiumForProgId,
@@ -34,4 +35,15 @@ test('maps a default browser to a Chromium-based one, or none', () => {
   assert.equal(chromiumForProgId('FirefoxURL-308046B0AF4A39CB'), null);
   assert.equal(chromiumForDesktopFile('brave-browser.desktop')?.mac, 'Brave Browser');
   assert.equal(chromiumForDesktopFile('firefox.desktop'), null);
+});
+
+test('launches app windows with the requested size and without throttling covered windows', () => {
+  const args = appWindowArgs('http://127.0.0.1:9339/launcher/', '/tmp/profile', { width: 760, height: 620 });
+  assert.equal(args[0], '--app=http://127.0.0.1:9339/launcher/');
+  assert.ok(args.includes('--user-data-dir=/tmp/profile'));
+  assert.ok(args.includes('--window-size=760,620'));
+  for (const flag of ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling']) {
+    assert.ok(args.includes(flag), flag);
+  }
+  assert.ok(appWindowArgs('http://x/', '/tmp/profile').includes('--window-size=1280,820'));
 });
