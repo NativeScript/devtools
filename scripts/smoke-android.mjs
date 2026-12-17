@@ -5,7 +5,7 @@
 //   node scripts/smoke-android.mjs --serial <adb serial> --app <package> [--out <dir>]
 //
 // The app needs #boxed, #left and #right views, a "TAP" button and "<n> taps left" label (the
-// layout test app), and a @nativescript/core with the debugger's Overlay and view references.
+// layout test app), and a @nativescript/core with `nscore` and the debugger's Overlay and view references.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -83,7 +83,7 @@ const tapsLeft = (devtools) =>
   inDevTools(devtools, ({ evaluate }) => evaluate(`(() => {
     let text;
     const walk = (view) => { if (/taps left/.test(view.text ?? '')) text = view.text; view.eachChildView?.((c) => { walk(c); return true; }); };
-    walk(__inspector.getRootView());
+    walk(nscore.getWindows()[0].rootView);
     return text;
   })()`));
 
@@ -142,7 +142,8 @@ try {
     await target.domAgent().invoke_setInspectedNode({ nodeId: node.id });
     return [await evaluate('$0.id'), await evaluate('$0.id', { includeCommandLineAPI: true })];
   });
-  check(dollar.every((id) => id === 'boxed'), `$0 is the inspected node, with and without the command line API (${dollar})`);
+  // Without the command line API, $0 is a global only on runtimes without ns:inspector.
+  check(dollar[1] === 'boxed', `$0 is the inspected node in the console (${dollar[1]}; without the command line API: ${JSON.stringify(dollar[0])})`);
 
   // 3. Highlight on the device.
   screenshot('1-before.png');
@@ -154,7 +155,7 @@ try {
   screenshot('3-highlight-off.png');
   const metrics = await inDevTools(devtools, ({ evaluate }) => evaluate(`(() => {
     const m = android.content.res.Resources.getSystem().getDisplayMetrics();
-    const d = __inspector.getRootView()._context.getResources().getDisplayMetrics();
+    const d = nscore.getWindows()[0].rootView._context.getResources().getDisplayMetrics();
     return { system: m.density, density: d.density };
   })()`));
   const boxes = {};
@@ -232,7 +233,7 @@ try {
   let reattached = null;
   for (let i = 0; i < 40 && reattached === null; i++) {
     await sleep(500);
-    reattached = await inDevTools(devtools, ({ evaluate, find }) => find('boxed').then((node) => (node ? evaluate('typeof __inspector.getRootView') : null))).catch(() => null);
+    reattached = await inDevTools(devtools, ({ evaluate, find }) => find('boxed').then((node) => (node ? evaluate('typeof __inspector.getViewById') : null))).catch(() => null);
   }
   check(reattached === 'function', 'DevTools re-attaches after the app restarts, with no click');
   await sleep(3000);

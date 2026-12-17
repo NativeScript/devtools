@@ -64,7 +64,7 @@ const inDevTools = (devtools, fn, arg) =>
       for (let i = 0; i < 100 && !manager.primaryPageTarget(); i++) await new Promise((r) => setTimeout(r, 100));
       const target = manager.primaryPageTarget();
       const evaluate = async (expression) => {
-        const response = await target.runtimeAgent().invoke_evaluate({ expression, returnByValue: true, silent: true });
+        const response = await target.runtimeAgent().invoke_evaluate({ expression, returnByValue: true, silent: true, includeCommandLineAPI: true });
         if (response.getError()) return { error: response.getError() };
         return response.exceptionDetails
           ? { error: response.exceptionDetails.exception?.description ?? response.exceptionDetails.text }
