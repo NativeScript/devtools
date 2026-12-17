@@ -26,7 +26,7 @@ async function startServer() {
         listTargets: async () => [target],
         openTarget: async (targetId) => {
           opened.push(targetId);
-          return { fallbackUrl: `http://example.test/${targetId}` };
+          return { url: `http://example.test/${targetId}` };
         },
         connectManual: async () => undefined,
       },
@@ -49,7 +49,7 @@ test('serves the target list and opens targets for the launcher', async (t) => {
   assert.deepEqual(await (await fetch(`${base}/api/targets`)).json(), [target]);
   const response = await post('/api/targets/open', { targetId: target.id }, base);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { fallbackUrl: `http://example.test/${target.id}` });
+  assert.deepEqual(await response.json(), { url: `http://example.test/${target.id}` });
   assert.deepEqual(opened, [target.id]);
 
   const redirect = await fetch(`${base}/`, { redirect: 'manual' });

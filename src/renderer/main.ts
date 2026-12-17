@@ -78,9 +78,11 @@ function renderTarget(target: Target): HTMLLIElement {
   const button = element('button', { type: 'button', textContent: 'Inspect' });
   button.addEventListener('click', async () => {
     button.disabled = true;
+    const popup = openDevtoolsPopup();
     try {
-      openFallback(await api.openTarget(target.id));
+      showDevtools(popup, await api.openTarget(target.id));
     } catch (error) {
+      popup?.close();
       statusEl.textContent = errorMessage(error);
     } finally {
       button.disabled = false;
@@ -108,8 +110,22 @@ function renderTarget(target: Target): HTMLLIElement {
   return item;
 }
 
-function openFallback(result: OpenResult | void): void {
-  if (result?.fallbackUrl) window.open(result.fallbackUrl, '_blank');
+/**
+ * In browser mode the launcher opens DevTools windows. The popup opens before the shell is asked,
+ * while the click's user activation lasts, since a manual connection can take longer than that.
+ * Chromium ignores the size features of a popup opened from an app window; `resizeTo` works.
+ */
+function openDevtoolsPopup(): Window | null {
+  if (window.nsDevtools) return null;
+  const popup = window.open('', '_blank', 'popup');
+  popup?.resizeTo(1280, 820);
+  return popup;
+}
+
+function showDevtools(popup: Window | null, result: OpenResult | void): void {
+  if (!result?.url) popup?.close();
+  else if (popup) popup.location.href = result.url;
+  else window.open(result.url, '_blank');
 }
 
 function errorMessage(error: unknown): string {
@@ -122,9 +138,11 @@ manualForm.addEventListener('submit', async (event) => {
   manualError.hidden = true;
   const submit = manualForm.querySelector('button')!;
   submit.disabled = true;
+  const popup = openDevtoolsPopup();
   try {
-    openFallback(await api.connectManual({ input: manualInput.value, kind: manualKind.value as ManualConnectionKind }));
+    showDevtools(popup, await api.connectManual({ input: manualInput.value, kind: manualKind.value as ManualConnectionKind }));
   } catch (error) {
+    popup?.close();
     manualError.textContent = errorMessage(error);
     manualError.hidden = false;
   } finally {

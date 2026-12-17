@@ -58,7 +58,7 @@ export async function main(argv: string[]): Promise<void> {
   const launcherRoot = path.join(PACKAGE_ROOT, 'out', 'renderer');
   let proxy: ProxyServer | null = null;
 
-  const open = (target: Target): OpenResult => {
+  const frontendUrl = (target: Target): string => {
     if (!frontendDist) {
       throw new Error(
         `No DevTools frontend build found (see README, NS_DEVTOOLS_FRONTEND_PATH). ` +
@@ -68,15 +68,11 @@ export async function main(argv: string[]): Promise<void> {
     // Browser windows can't be found and focused again, and a second frontend on the same app
     // would contend for its single inspector connection.
     if (proxy!.hasTabClient(target.id)) throw new Error(`DevTools is already open for ${target.appName}`);
-    const url = proxy!.frontendUrl(target.id);
-    if (!browser) {
-      console.log(`[devtools] ${target.appName} (${target.deviceName}): open ${url} in a Chromium-based browser`);
-      return { fallbackUrl: url };
-    }
-    browser.open(url);
-    return {};
+    return proxy!.frontendUrl(target.id);
   };
-  const { registry, actions } = createShell(PACKAGE_ROOT, open);
+  // A second browser launch hands its window to the running browser, which ignores --window-size,
+  // so the launcher opens and sizes DevTools windows itself.
+  const { registry, actions } = createShell(PACKAGE_ROOT, (target): OpenResult => ({ url: frontendUrl(target) }));
 
   proxy = await startProxyServer(registry, {
     preferredPort,
@@ -127,7 +123,9 @@ export async function main(argv: string[]): Promise<void> {
       }
       const [target] = matches;
       try {
-        open(target);
+        const url = frontendUrl(target);
+        if (browser) browser.open(url);
+        else console.log(`[devtools] ${target.appName} (${target.deviceName}): open ${url} in a Chromium-based browser`);
       } catch (error) {
         console.error(`[devtools] ${error instanceof Error ? error.message : String(error)}`);
       }
