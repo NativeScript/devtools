@@ -24,7 +24,9 @@ export class DevtoolsWindows {
       height: 820,
       title,
       backgroundColor: '#202124',
-      webPreferences: { contextIsolation: true, sandbox: true, partition: 'persist:devtools' },
+      // On macOS a fully covered window is otherwise hidden to the page: the screencast stops
+      // painting and timers are throttled until it is uncovered.
+      webPreferences: { contextIsolation: true, sandbox: true, partition: 'persist:devtools', backgroundThrottling: false },
     });
     window.on('page-title-updated', (event) => event.preventDefault());
     window.webContents.on('will-navigate', (event, url) => {

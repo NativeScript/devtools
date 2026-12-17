@@ -100,6 +100,28 @@ export interface AppWindowOptions {
 }
 
 /**
+ * Chromium treats a fully covered window as hidden (on macOS) and stops painting it and throttles
+ * its timers, so the screencast and panels freeze behind other windows. These are browser-process
+ * switches: only the launch that starts the browser on the profile applies them.
+ */
+const KEEP_COVERED_WINDOWS_LIVE = [
+  '--disable-backgrounding-occluded-windows',
+  '--disable-renderer-backgrounding',
+  '--disable-background-timer-throttling',
+];
+
+export function appWindowArgs(url: string, profileDir: string, { width = 1280, height = 820 }: AppWindowOptions = {}): string[] {
+  return [
+    `--app=${url}`,
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--window-size=${width},${height}`,
+    ...KEEP_COVERED_WINDOWS_LIVE,
+  ];
+}
+
+/**
  * Opens `url` as a Chromium app window (no tabs or address bar). Launches after the first hand
  * their window to the already running browser and exit, so only the first process owns windows.
  */
@@ -113,13 +135,9 @@ export class AppWindowLauncher {
     this.profileDir = profileDir;
   }
 
-  open(url: string, { width = 1280, height = 820 }: AppWindowOptions = {}): void {
+  open(url: string, options: AppWindowOptions = {}): void {
     mkdirSync(this.profileDir, { recursive: true });
-    const child = spawn(
-      this.executable,
-      [`--app=${url}`, `--user-data-dir=${this.profileDir}`, '--no-first-run', '--no-default-browser-check', `--window-size=${width},${height}`],
-      { detached: true, stdio: 'ignore' },
-    );
+    const child = spawn(this.executable, appWindowArgs(url, this.profileDir, options), { detached: true, stdio: 'ignore' });
     child.on('error', (error) => console.error(`[browser] could not start ${this.executable}: ${error.message}`));
     child.unref();
     if (!this.browserProcess || this.browserProcess.exitCode !== null || this.browserProcess.signalCode !== null) {
