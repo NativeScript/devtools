@@ -67,7 +67,7 @@ What's merged but not yet released, and what each release unlocks:
 - **sim-capture limits:**
   - Rotation: the framebuffer stays portrait, so landscape apps stream sideways. Fix with an
     orientation field or upright frames, via CoreDevice display state.
-  - It's verified only on Xcode 26.3, being private CoreSimulator API.
+  - It's verified only on Xcode 26.3 and Xcode 27.2 (iOS 27.2 simulator), being private CoreSimulator API.
   - It searches only the default device set.
 - **Smoother screencast:** decode H.264 into a `<video>` in the fork instead of painting JPEG frames
   on a canvas.
