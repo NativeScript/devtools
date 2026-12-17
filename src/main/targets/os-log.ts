@@ -8,6 +8,18 @@ const LEVELS: Record<string, NativeLogLevel> = {
   Fault: 'error',
 };
 
+export type OsLogStreamLevel = 'default' | 'info' | 'debug';
+
+/**
+ * `log stream --level` for iOS native logs, from `NS_DEVTOOLS_NATIVE_LOG_LEVEL` (default `info`).
+ * Debug lines show as verbose, which the Console hides by default, yet they count against the
+ * rate limit and push out the lines it would show.
+ */
+export function osLogStreamLevel(env: NodeJS.ProcessEnv = process.env): OsLogStreamLevel {
+  const value = env.NS_DEVTOOLS_NATIVE_LOG_LEVEL?.trim().toLowerCase();
+  return value === 'debug' || value === 'default' ? value : 'info';
+}
+
 /**
  * The iOS runtime writes `console.*` to the default log handle (no subsystem) with a
  * `CONSOLE <LEVEL>` prefix (Console.cpp); the Console already shows those.

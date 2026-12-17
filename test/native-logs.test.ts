@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseLogcatLine } from '../src/main/targets/logcat.ts';
 import { LogRateLimiter, nativeLogsEnabled, truncate, type NativeLogEntry } from '../src/main/targets/native-logs.ts';
-import { parseOsLogLine, parseOsLogTimestamp } from '../src/main/targets/os-log.ts';
+import { osLogStreamLevel, parseOsLogLine, parseOsLogTimestamp } from '../src/main/targets/os-log.ts';
 
 test('parses logcat -v epoch lines into Log entries', () => {
   assert.deepEqual(parseLogcatLine('         1797145084.592 16443 16443 I TNS.Runtime: NativeScript Runtime Version 9.1.2'), {
@@ -89,7 +89,7 @@ test('rate-limits entries and reports how many were dropped', () => {
   assert.deepEqual(limiter.admit(entry('d')), []);
   now = 1000;
   const [notice, next] = limiter.admit(entry('e'));
-  assert.equal(notice.level, 'warning');
+  assert.equal(notice.level, 'info');
   assert.match(notice.text, /^2 native log lines dropped/);
   assert.equal(next.text, 'e');
   assert.equal(limiter.flush(), null);
@@ -105,4 +105,12 @@ test('native logs can be turned off with NS_DEVTOOLS_NATIVE_LOGS', () => {
   assert.equal(nativeLogsEnabled({ NS_DEVTOOLS_NATIVE_LOGS: '1' }), true);
   assert.equal(nativeLogsEnabled({ NS_DEVTOOLS_NATIVE_LOGS: '0' }), false);
   assert.equal(nativeLogsEnabled({ NS_DEVTOOLS_NATIVE_LOGS: 'off' }), false);
+});
+
+test('the iOS log stream level defaults to info and can be set with NS_DEVTOOLS_NATIVE_LOG_LEVEL', () => {
+  assert.equal(osLogStreamLevel({}), 'info');
+  assert.equal(osLogStreamLevel({ NS_DEVTOOLS_NATIVE_LOG_LEVEL: 'debug' }), 'debug');
+  assert.equal(osLogStreamLevel({ NS_DEVTOOLS_NATIVE_LOG_LEVEL: ' Default ' }), 'default');
+  assert.equal(osLogStreamLevel({ NS_DEVTOOLS_NATIVE_LOG_LEVEL: 'info' }), 'info');
+  assert.equal(osLogStreamLevel({ NS_DEVTOOLS_NATIVE_LOG_LEVEL: 'verbose' }), 'info');
 });

@@ -7,7 +7,7 @@ import { startSimulatorScreencast } from '../screencast/sim-capture.ts';
 import type { ScreencastOptions, ScreencastStream } from '../screencast/source.ts';
 import { delay, run } from '../exec.ts';
 import { spawnLogStream, type NativeLogStream } from './native-logs.ts';
-import { parseOsLogLine } from './os-log.ts';
+import { osLogStreamLevel, parseOsLogLine } from './os-log.ts';
 import type { TargetProvider } from './provider.ts';
 
 /** The runtime binds the first free port counting up from here (InspectorServer.mm). */
@@ -92,7 +92,7 @@ export class IosSimulatorProvider implements TargetProvider {
     if (!app) return null;
     return spawnLogStream(
       'xcrun',
-      ['simctl', 'spawn', target.deviceId, 'log', 'stream', '--style', 'ndjson', '--level', 'debug', '--process', String(app.pid)],
+      ['simctl', 'spawn', target.deviceId, 'log', 'stream', '--style', 'ndjson', '--level', osLogStreamLevel(), '--process', String(app.pid)],
       parseOsLogLine,
       target.id,
     );
