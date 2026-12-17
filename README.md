@@ -18,6 +18,9 @@ npm run dev        # electron-vite with HMR for the launcher UI
 npm run build && npm start
 ```
 
+`npm install` doesn't download Electron's binary. `npm run dev` and `npm start` run Electron's
+`install-electron` first, which fetches it once (`npx install-electron` does the same by hand).
+
 ### Without Electron (browser mode)
 
 Like React Native's debugger, the shell can also run as a plain Node process that reuses a
