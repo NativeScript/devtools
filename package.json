@@ -41,9 +41,9 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "node scripts/fetch-frontend.mjs && electron-vite dev",
+    "dev": "node scripts/fetch-frontend.mjs && install-electron && electron-vite dev",
     "build": "node scripts/fetch-frontend.mjs && electron-vite build",
-    "start": "node scripts/fetch-frontend.mjs && electron-vite preview",
+    "start": "node scripts/fetch-frontend.mjs && install-electron && electron-vite preview",
     "start:browser": "npm run build && node bin/nativescript-devtools.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test 'test/**/*.test.ts'",
@@ -75,9 +75,6 @@
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
-  },
-  "allowScripts": {
-    "electron@45.5.0": true
   },
   "productName": "NativeScript DevTools"
 }
