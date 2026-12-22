@@ -21,8 +21,8 @@ pack it from a checkout (see [The npm package](#the-npm-package)) and install th
 
 The npm package runs in browser mode (below): a Node process (Node ≥ 20.11) that opens DevTools
 in a Chromium-based browser you already have. It contains the DevTools frontend release pinned in
-`frontend.json` and, built on macOS, the sim-capture helper for iOS simulator screencasts. It runs
-no install scripts and downloads nothing at first launch.
+`frontend.json` and the sim-capture helper for iOS simulator screencasts. It runs no install
+scripts and downloads nothing at first launch.
 
 It does not install Electron. `nativescript-devtools --electron` runs the Electron app (the
 same UI, with windows of its own) on an Electron you install yourself, in the major version the
@@ -170,22 +170,46 @@ packing, never on install). `scripts/build-package.mjs`:
   fresh clone or a `git worktree`;
 - builds the Electron app and the launcher (`electron-vite build`), and the CLI as one ES module
   in `out/cli` (`vite.cli.config.ts`), with `ws` as its only dependency;
-- on macOS, builds sim-capture for arm64 and x86_64 into `out/native/sim-capture`. Elsewhere the
-  package leaves it out, and simulators get no screencast.
+- puts a universal (arm64 and x86_64) sim-capture into `out/native/sim-capture`. With a
+  `sim-capture.json` pin, on any platform, `scripts/fetch-sim-capture.mjs` downloads that release
+  and checks its SHA-256. Without a pin it builds sim-capture from source on macOS, and elsewhere
+  leaves it out with a warning, so simulators get no screencast.
+
+`sim-capture.json` pins a release of this repository by tag and SHA-256, like `frontend.json`. The
+repository is private, so the download needs a token: `GH_TOKEN` or `GITHUB_TOKEN` if set, else a
+logged-in `gh`. `NS_DEVTOOLS_SIM_CAPTURE_ARCHIVE=<file>` uses a `sim-capture.tar.gz` you already
+have instead of downloading it, still checking its SHA-256.
+
+To release sim-capture, push a `sim-capture-v<n>` tag (the next number after the last one) on the
+commit to build:
+
+```sh
+git tag sim-capture-v1 && git push origin sim-capture-v1
+```
+
+`.github/workflows/sim-capture-release.yml` builds it for arm64 and x86_64 on macOS, checks both
+architectures are there, and publishes `sim-capture.tar.gz` and `sim-capture.tar.gz.sha256` as
+that tag's release, with the macOS, Xcode and Swift versions in its notes. Then set
+`sim-capture.json` to the new tag and the SHA-256 from the release's `sim-capture.tar.gz.sha256`,
+and commit it. This workflow is the only one that runs on macOS, so macOS runner minutes are spent
+only when sim-capture changes.
 
 `npm run smoke:package -- <tarball>` installs a packed tarball into a temporary project and checks
 it:
 - no Electron and no install scripts in the install;
+- sim-capture, when the package has it, is an executable universal Mach-O binary. Packed on macOS
+  or with a `sim-capture.json` pin, the package must have it;
 - the CLI serves the launcher, `/json/list` and the bundled frontend, and stops on Ctrl+C;
 - `--electron` without Electron exits with the install commands.
 
 `--electron-from <dir>` also runs `--electron` from a directory whose `node_modules` has Electron,
 and checks that it uses the bundled frontend and quits on Ctrl+C.
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests, on macOS. It runs
-the typecheck and tests, packs, and smoke-tests the tarball on Node 24 and on Node 20.11, the
-oldest in `engines`. The tarball is kept as the run's `npm-package` artifact. Publishing to npm
-isn't set up yet.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests, on Linux. It runs
+the typecheck and tests, packs (with the pinned sim-capture release, read with the workflow's
+`GITHUB_TOKEN`), and smoke-tests the tarball on Node 24 and on Node 20.11, the oldest in
+`engines`. The tarball is kept as the run's `npm-package` artifact. Publishing to npm isn't set up
+yet.
 
 ## How it works
 
@@ -335,7 +359,8 @@ The DevTools window shows the app live next to the panels (Chrome's screencast).
 **Screencast.** The app renders nothing for the screencast. The proxy answers `Page.startScreencast`
 itself from a host-side capture:
 - On iOS simulators, `native/sim-capture` reads the simulator's framebuffer through
-  CoreSimulator. Build it with `npm run build:native`; the npm package ships a universal build.
+  CoreSimulator. Build it with `npm run build:native`; the npm package ships a universal build
+  (see [The npm package](#the-npm-package)).
 - It sends frames only when the screen changes, needs no Screen Recording permission, and works
   without the Simulator window open.
 - With the UI changing every 50 ms it streams about 20 fps, at about 2% CPU for the app and about 2%
