@@ -1,0 +1,63 @@
+name: sim-capture release
+
+# The only workflow that needs macOS: CI packs the release pinned in sim-capture.json.
+on:
+  push:
+    tags:
+      - 'sim-capture-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: swift build -c release --arch arm64 --arch x86_64 --package-path native/sim-capture
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          bin="$(swift build -c release --arch arm64 --arch x86_64 --package-path native/sim-capture --show-bin-path)/sim-capture"
+          archs="$(lipo -archs "$bin")"
+          for arch in arm64 x86_64; do
+            case " $archs " in
+              *" $arch "*) ;;
+              *) echo "::error::$bin has architectures '$archs', expected arm64 and x86_64"; exit 1 ;;
+            esac
+          done
+          mkdir "$RUNNER_TEMP/package"
+          cp "$bin" "$RUNNER_TEMP/package/sim-capture"
+          chmod 755 "$RUNNER_TEMP/package/sim-capture"
+          # No AppleDouble files or xattr headers, which GNU tar warns about on Linux.
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname '' --gname '' \
+            -czf "$RUNNER_TEMP/sim-capture.tar.gz" -C "$RUNNER_TEMP/package" sim-capture
+          (cd "$RUNNER_TEMP" && shasum -a 256 sim-capture.tar.gz > sim-capture.tar.gz.sha256)
+          {
+            echo "Universal (${archs}) build of native/sim-capture at ${GITHUB_SHA}."
+            echo
+            echo "Pin it in sim-capture.json with release \`${GITHUB_REF_NAME}\` and sha256 \`$(cut -d ' ' -f 1 "$RUNNER_TEMP/sim-capture.tar.gz.sha256")\`."
+            echo
+            echo '```'
+            sw_vers
+            xcodebuild -version
+            swift --version 2>&1
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "$RUNNER_TEMP/sim-capture.tar.gz" \
+            "$RUNNER_TEMP/sim-capture.tar.gz.sha256" \
+            --verify-tag \
+            --latest=false \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md"
