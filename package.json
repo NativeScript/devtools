@@ -2,6 +2,7 @@
   "name": "@nativescript/devtools",
   "version": "0.1.0",
   "description": "Chrome DevTools for NativeScript apps on iOS simulators and Android devices",
+  "license": "MIT",
   "keywords": [
     "nativescript",
     "devtools",
