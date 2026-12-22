@@ -33,7 +33,7 @@ iOS physical devices aren't supported yet.
 | Application | View and edit `ApplicationSettings` |
 | Angular | The official Angular DevTools, with no changes to your app¹ |
 
-¹ Needs `@nativescript/core` 9.2, on npm's `next` tag when DevTools 1.0.0 was released.
+¹ Needs `@nativescript/core` 9.2 or higher.
 
 Source maps on iOS need `@nativescript/ios` 9.1 or later. Java, Objective-C and Swift can be debugged
 too: see [native debugging](https://github.com/NativeScript/devtools/blob/main/docs/native-debugging.md).
