@@ -10,8 +10,7 @@ permissions:
 
 jobs:
   package:
-    # macOS, for the universal sim-capture helper the package ships.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       # Nothing here launches Electron; building the app only needs the npm package.
@@ -31,8 +30,11 @@ jobs:
       - run: npm test
 
       # prepack (scripts/build-package.mjs) fetches and verifies the frontend, builds the Electron
-      # app, the launcher and the CLI, and the universal sim-capture.
+      # app, the launcher and the CLI, and fetches the sim-capture release pinned in
+      # sim-capture.json (a private repository's release, hence the token).
       - name: Build and pack
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist
           npm pack --pack-destination dist
