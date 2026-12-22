@@ -1,11 +1,43 @@
 {
-  "name": "nativescript-devtools",
+  "name": "@nativescript/devtools",
   "version": "0.1.0",
-  "description": "Chrome DevTools shell for NativeScript apps",
-  "main": "out/main/index.js",
+  "description": "Chrome DevTools for NativeScript apps on iOS simulators and Android devices",
+  "keywords": [
+    "nativescript",
+    "devtools",
+    "chrome-devtools",
+    "debugger",
+    "inspector",
+    "ios",
+    "android"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NativeScript/devtools.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NativeScript/devtools/issues"
+  },
+  "homepage": "https://github.com/NativeScript/devtools#readme",
   "type": "module",
+  "main": "out/main/index.js",
   "bin": {
     "nativescript-devtools": "bin/nativescript-devtools.mjs"
+  },
+  "files": [
+    "bin/",
+    "out/cli/",
+    "out/main/",
+    "out/preload/",
+    "out/renderer/",
+    "out/native/",
+    "vendor/devtools-frontend/"
+  ],
+  "engines": {
+    "node": "^20.11.0 || >=21.2.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "dev": "node scripts/fetch-frontend.mjs && electron-vite dev",
@@ -18,16 +50,22 @@
     "smoke:angular": "npm run build && node scripts/smoke-angular.mjs",
     "link-builds": "node scripts/link-builds.mjs",
     "fetch-frontend": "node scripts/fetch-frontend.mjs --force",
-    "build:native": "swift build -c release --package-path native/sim-capture"
+    "build:native": "swift build -c release --package-path native/sim-capture",
+    "package": "node scripts/build-package.mjs",
+    "prepack": "npm run package",
+    "smoke:package": "node scripts/smoke-package.mjs"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/NativeScript/nativescript-devtools.git"
+  "dependencies": {
+    "ws": "^8.23.0"
   },
-  "bugs": {
-    "url": "https://github.com/NativeScript/nativescript-devtools/issues"
+  "peerDependencies": {
+    "electron": "^45.0.0"
   },
-  "homepage": "https://github.com/NativeScript/nativescript-devtools#readme",
+  "peerDependenciesMeta": {
+    "electron": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
@@ -37,12 +75,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   },
-  "dependencies": {
-    "ws": "^8.23.0"
-  },
   "allowScripts": {
     "electron@45.5.0": true
   },
-  "productName": "NativeScript DevTools",
-  "private": true
+  "productName": "NativeScript DevTools"
 }

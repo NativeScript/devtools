@@ -6,10 +6,15 @@ import type { ScreencastOptions, ScreencastStream } from './source.ts';
 
 const MAX_FPS = 30;
 
+/**
+ * The helper from `npm run build:native` in a checkout, else the universal build the npm package
+ * ships (scripts/build-package.mjs). Without either, simulators get no screencast.
+ */
 export function simCaptureBinary(appRoot: string): string | null {
   const candidates = [
     process.env.NS_DEVTOOLS_SIM_CAPTURE,
     path.join(appRoot, 'native', 'sim-capture', '.build', 'release', 'sim-capture'),
+    path.join(appRoot, 'out', 'native', 'sim-capture'),
   ];
   return candidates.find((candidate): candidate is string => Boolean(candidate) && existsSync(candidate!)) ?? null;
 }

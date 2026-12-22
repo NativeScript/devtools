@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { OpenResult, Target } from '../shared/types.ts';
@@ -7,6 +7,7 @@ import { resolveFrontendDist } from '../main/frontend.ts';
 import { startProxyServer, type ProxyServer } from '../main/proxy/server.ts';
 import { createShell } from '../main/shell.ts';
 import { AppWindowLauncher, browserProfileDir, findChromium } from './browser.ts';
+import { findElectron, inCaretRange, runElectronApp } from './electron.ts';
 
 const DEFAULT_PORT = 9339;
 const POLL_INTERVAL_MS = 2000;
@@ -25,6 +26,8 @@ Options:
   --inspect <target>  Open DevTools for a target once it is listed: a target id from
                       /json/list, or an app id such as org.nativescript.myapp
   --browser <path>    Chromium-based browser executable to use
+  --electron          Run the Electron app instead, with an Electron you installed
+                      (only --port applies)
   -h, --help          Show this help
 
 Environment: NS_DEVTOOLS_FRONTEND_PATH, NS_DEVTOOLS_SIM_CAPTURE,
@@ -39,6 +42,7 @@ export async function main(argv: string[]): Promise<void> {
       'no-open': { type: 'boolean' },
       inspect: { type: 'string' },
       browser: { type: 'string' },
+      electron: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -49,6 +53,12 @@ export async function main(argv: string[]): Promise<void> {
   const preferredPort = Number(values.port ?? process.env.NS_DEVTOOLS_PORT ?? DEFAULT_PORT);
   if (!Number.isInteger(preferredPort) || preferredPort < 0 || preferredPort > 65535) {
     throw new Error(`Invalid --port ${values.port}`);
+  }
+  if (values.electron) {
+    for (const option of ['no-open', 'inspect', 'browser'] as const) {
+      if (values[option] !== undefined) throw new Error(`--${option} isn't supported with --electron`);
+    }
+    process.exit(await runElectron(values.port === undefined ? {} : { NS_DEVTOOLS_PORT: String(preferredPort) }));
   }
   const openLauncher = values.open && !values['no-open'];
 
@@ -135,4 +145,32 @@ export async function main(argv: string[]): Promise<void> {
     const timer = setInterval(() => void poll(), POLL_INTERVAL_MS);
     void poll();
   }
+}
+
+async function runElectron(env: NodeJS.ProcessEnv): Promise<number> {
+  if (!existsSync(path.join(PACKAGE_ROOT, 'out', 'main', 'index.js'))) {
+    throw new Error('The Electron app is not built; run `npm run build`');
+  }
+  const range: string = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')).peerDependencies.electron;
+  const problems: string[] = [];
+  const electron = findElectron(PACKAGE_ROOT, problems);
+  if (!electron) {
+    // A bare major is a range to npm and, unlike `^`, means the same in every shell.
+    const spec = `electron@${/^\^(\d+)\./.exec(range)?.[1] ?? range}`;
+    throw new Error(
+      [
+        '--electron needs Electron, which @nativescript/devtools does not install.',
+        ...problems.map((problem) => `Unusable Electron at ${problem}`),
+        'Install it globally:',
+        `  npm i -g ${spec}`,
+        'or run both through npx:',
+        `  npx -p ${spec} -p @nativescript/devtools nativescript-devtools --electron`,
+      ].join('\n'),
+    );
+  }
+  console.log(`[electron] ${electron.version} from ${electron.dir}`);
+  if (!inCaretRange(electron.version, range)) {
+    console.warn(`[electron] the DevTools frontend is built for Electron ${range}; ${electron.version} may differ in behavior`);
+  }
+  return runElectronApp(electron, PACKAGE_ROOT, env);
 }

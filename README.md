@@ -10,7 +10,34 @@ the official Angular DevTools. The Application tab shows only Local storage, whe
 `ApplicationSettings` can be viewed and edited: the proxy serves NSUserDefaults (iOS, the app's own
 domain) or the `prefs.db` SharedPreferences (Android) over the DOMStorage domain.
 
-## Running
+## Installing
+
+```sh
+npx @nativescript/devtools                # or `npm i -g @nativescript/devtools`, then `nativescript-devtools`
+```
+
+It isn't published yet: `@nativescript/devtools` on npm is still a 0.0.1 placeholder. Until then,
+pack it from a checkout (see [The npm package](#the-npm-package)) and install the tarball.
+
+The npm package runs in browser mode (below): a Node process (Node ≥ 20.11) that opens DevTools
+in a Chromium-based browser you already have. It contains the DevTools frontend release pinned in
+`frontend.json` and, built on macOS, the sim-capture helper for iOS simulator screencasts. It runs
+no install scripts and downloads nothing at first launch.
+
+It does not install Electron. `nativescript-devtools --electron` runs the Electron app (the
+same UI, with windows of its own) on an Electron you install yourself, in the major version the
+frontend is built for (`peerDependencies` in `package.json`):
+
+```sh
+npm i -g electron@45 && nativescript-devtools --electron
+npx -p electron@45 -p @nativescript/devtools nativescript-devtools --electron
+```
+
+It looks for Electron next to the package, then in the current directory's project, then in the
+global npm root (`npm root -g`), and warns when the version is outside that range. Only `--port`
+applies to it.
+
+## Running from a checkout
 
 ```sh
 npm install
@@ -42,6 +69,7 @@ instance.
 | `--no-open` | don't open the launcher window |
 | `--inspect <id>` | open DevTools for a target as soon as it is listed: an id from `/json/list`, or an app id when it runs on one device only |
 | `--browser <path>` | browser executable (or `NS_DEVTOOLS_BROWSER`) |
+| `--electron` | run the Electron app instead, on an Electron you installed (see [Installing](#installing)) |
 
 The CLI uses your default browser when it is Chromium-based: Chrome, Chrome Canary, Chromium,
 Edge, Brave or Vivaldi. It reads the default from LaunchServices on macOS, from the `https`
@@ -71,9 +99,10 @@ What the Electron app still does that browser mode doesn't:
 - **Browser version.** The frontend fork tracks Electron's Chromium; a much newer or older
   installed Chrome can differ in behavior.
 
-`bin/nativescript-devtools.mjs` runs the TypeScript sources through Node's type stripping (Node
-≥ 22.18), which works from a checkout or `npm link` but not from an installed dependency, where Node
-refuses to strip types under `node_modules`. Publishing it needs a compiled CLI.
+In a checkout, `bin/nativescript-devtools.mjs` runs the TypeScript sources in `src/` through Node's
+type stripping (Node ≥ 22.18), so CLI changes need no build. The npm package has no `src/`, and
+the same script runs the compiled CLI in `out/cli` instead: Node refuses to strip types under
+`node_modules`.
 
 Checks:
 
@@ -131,6 +160,27 @@ Angular DevTools build comes from.
 
 `NS_DEVTOOLS_LOG_CDP=1` logs every CDP method crossing the proxy. `NS_DEVTOOLS_PORT` sets the
 proxy port (default 9339; a random port if that one is busy).
+
+### The npm package
+
+`npm pack` and `npm publish` first run `npm run package` (`prepack`, which npm runs only when
+packing, never on install). `scripts/build-package.mjs`:
+- downloads the pinned frontend into `vendor/devtools-frontend` again and checks its SHA-256. It
+  stops if that path links to a local build (`npm pack` would leave it out), so package from a
+  fresh clone or a `git worktree`;
+- builds the Electron app and the launcher (`electron-vite build`), and the CLI as one ES module
+  in `out/cli` (`vite.cli.config.ts`), with `ws` as its only dependency;
+- on macOS, builds sim-capture for arm64 and x86_64 into `out/native/sim-capture`. Elsewhere the
+  package leaves it out, and simulators get no screencast.
+
+`npm run smoke:package -- <tarball>` installs a packed tarball into a temporary project and checks
+it:
+- no Electron and no install scripts in the install;
+- the CLI serves the launcher, `/json/list` and the bundled frontend, and stops on Ctrl+C;
+- `--electron` without Electron exits with the install commands.
+
+`--electron-from <dir>` also runs `--electron` from a directory whose `node_modules` has Electron,
+and checks that it uses the bundled frontend and quits on Ctrl+C.
 
 ## How it works
 
@@ -279,8 +329,8 @@ The DevTools window shows the app live next to the panels (Chrome's screencast).
 
 **Screencast.** The app renders nothing for the screencast. The proxy answers `Page.startScreencast`
 itself from a host-side capture:
-- On iOS simulators, `native/sim-capture` (built with `npm run build:native`) reads the simulator's
-  framebuffer through CoreSimulator.
+- On iOS simulators, `native/sim-capture` reads the simulator's framebuffer through
+  CoreSimulator. Build it with `npm run build:native`; the npm package ships a universal build.
 - It sends frames only when the screen changes, needs no Screen Recording permission, and works
   without the Simulator window open.
 - With the UI changing every 50 ms it streams about 20 fps, at about 2% CPU for the app and about 2%
@@ -357,4 +407,4 @@ the snapshot and the panel.
     already supports NativeScript through an in-app overlay that reports to a local server over a
     WebSocket.
 - iOS physical devices (usbmux tunnelling).
-- Packaging and signed releases (electron-builder).
+- Publishing the npm package, and signed desktop builds (electron-builder).
