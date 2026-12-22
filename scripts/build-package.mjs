@@ -4,14 +4,17 @@
 //   checked against its SHA-256;
 // - out/main, out/preload, out/renderer: the Electron app and the launcher UI (electron-vite);
 // - out/cli: the browser-mode CLI compiled for Node (vite.cli.config.ts);
-// - out/native/sim-capture: a universal (arm64 + x86_64) build of native/sim-capture, on macOS
-//   only. Elsewhere it is left out and simulators get no screencast.
+// - out/native/sim-capture: a universal (arm64 + x86_64) build of native/sim-capture. With a
+//   sim-capture.json pin it is the pinned release (scripts/fetch-sim-capture.mjs), on any platform.
+//   Without one it is built from source on macOS, and left out elsewhere, so simulators get no
+//   screencast.
 //
 // Runs as `prepack`, so `npm pack` and `npm publish` always ship a fresh build.
 //   node scripts/build-package.mjs
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { machOArchs } from './lib/mach-o.mjs';
 
 const repo = path.resolve(import.meta.dirname, '..');
 
@@ -40,18 +43,25 @@ run(process.execPath, [path.join(repo, 'node_modules', 'electron-vite', 'bin', '
 run(process.execPath, [path.join(repo, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--config', 'vite.cli.config.ts']);
 
 const nativeOut = path.join(repo, 'out', 'native');
+const simCapture = path.join(nativeOut, 'sim-capture');
 rmSync(nativeOut, { recursive: true, force: true });
-if (process.platform === 'darwin') {
+if (existsSync(path.join(repo, 'sim-capture.json'))) {
+  run(process.execPath, ['scripts/fetch-sim-capture.mjs']);
+} else if (process.platform === 'darwin') {
   const swiftArgs = ['build', '-c', 'release', '--arch', 'arm64', '--arch', 'x86_64', '--package-path', 'native/sim-capture'];
   run('swift', swiftArgs);
   const binDir = execFileSync('swift', [...swiftArgs, '--show-bin-path'], { cwd: repo, encoding: 'utf8' }).trim();
   mkdirSync(nativeOut, { recursive: true });
-  const binary = path.join(nativeOut, 'sim-capture');
-  copyFileSync(path.join(binDir, 'sim-capture'), binary);
-  chmodSync(binary, 0o755);
-  const archs = execFileSync('lipo', ['-archs', binary], { encoding: 'utf8' }).trim();
-  if (!archs.includes('arm64') || !archs.includes('x86_64')) fail(`${binary} has architectures "${archs}", expected arm64 and x86_64`);
-  console.log(`[build-package] sim-capture (${archs}): ${lstatSync(binary).size} bytes`);
+  copyFileSync(path.join(binDir, 'sim-capture'), simCapture);
+  chmodSync(simCapture, 0o755);
 } else {
-  console.log('[build-package] not on macOS: the package will not include sim-capture');
+  const warning = 'no sim-capture.json and not on macOS, so the package will not include sim-capture and simulators get no screencast';
+  console.warn(process.env.GITHUB_ACTIONS ? `::warning title=build-package::${warning}` : `[build-package] warning: ${warning}`);
+}
+if (existsSync(simCapture)) {
+  const archs = machOArchs(simCapture);
+  if (!archs?.includes('arm64') || !archs.includes('x86_64')) {
+    fail(`${simCapture} has architectures ${archs ? `"${archs.join(' ')}"` : '(not a Mach-O file)'}, expected arm64 and x86_64`);
+  }
+  console.log(`[build-package] sim-capture (${archs.join(' ')}): ${lstatSync(simCapture).size} bytes`);
 }

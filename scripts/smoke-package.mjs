@@ -2,7 +2,8 @@
 // Installs a packed @nativescript/devtools tarball into a temporary project and checks it as a
 // user would get it from npm:
 // - nothing in the install declares install scripts, and Electron is not installed;
-// - the sim-capture helper is a universal binary (on macOS);
+// - the sim-capture helper, when the package has it, is an executable universal Mach-O binary.
+//   It must be there on macOS, or when the checkout pins a release in sim-capture.json;
 // - `nativescript-devtools --no-open` serves the launcher, /json/list and the bundled frontend,
 //   and stops cleanly on Ctrl+C;
 // - `--electron` without Electron exits non-zero with install instructions;
@@ -16,6 +17,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { machOArchs } from './lib/mach-o.mjs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -67,11 +69,14 @@ try {
   check(existsSync(path.join(installed, 'vendor', 'devtools-frontend', 'ns_app.html')), 'the frontend is in the package');
   check(!existsSync(path.join(installed, 'src')), 'the TypeScript sources are not in the package');
 
-  if (process.platform === 'darwin') {
-    const simCapture = path.join(installed, 'out', 'native', 'sim-capture');
+  const simCapture = path.join(installed, 'out', 'native', 'sim-capture');
+  const pinned = existsSync(path.join(import.meta.dirname, '..', 'sim-capture.json'));
+  if (existsSync(simCapture) || process.platform === 'darwin' || pinned) {
     check(existsSync(simCapture) && (statSync(simCapture).mode & 0o111) !== 0, 'sim-capture is in the package and executable');
-    const archs = execFileSync('lipo', ['-archs', simCapture], { encoding: 'utf8' }).trim().split(/\s+/);
-    check(archs.includes('arm64') && archs.includes('x86_64'), `sim-capture is universal (${archs.join(' ')})`);
+    const archs = machOArchs(simCapture) ?? [];
+    check(archs.includes('arm64') && archs.includes('x86_64'), `sim-capture is a universal Mach-O binary (${archs.join(' ') || 'not Mach-O'})`);
+  } else {
+    log('sim-capture is not in the package: no sim-capture.json pin, and packed off macOS');
   }
 
   const bin = path.join(modules, '.bin', process.platform === 'win32' ? 'nativescript-devtools.cmd' : 'nativescript-devtools');
@@ -133,7 +138,7 @@ async function smokeElectron(bin, cwd, installed, env) {
 
 function processesUnder(dir) {
   if (process.platform === 'win32') return [];
-  return execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })
+  return execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
     .split('\n')
     .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
     .filter((match) => match && match[2].includes(dir) && Number(match[1]) !== process.pid)
