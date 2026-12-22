@@ -2,10 +2,10 @@
 // Puts the sim-capture release pinned in sim-capture.json into out/native/sim-capture, checking
 // its SHA-256. The release comes from .github/workflows/sim-capture-release.yml.
 //
-// NativeScript/devtools is private, so the download needs GitHub credentials, tried in order:
+// GitHub credentials are tried in this order:
 // - GH_TOKEN or GITHUB_TOKEN, through the GitHub API (GITHUB_API_URL, default api.github.com);
 // - the gh CLI, if it is installed and logged in;
-// - the GitHub API without a token, which works once the repository is public.
+// - the GitHub API without a token.
 // NS_DEVTOOLS_SIM_CAPTURE_ARCHIVE=<file> uses a local copy of the release's sim-capture.tar.gz
 // instead of downloading it. Its SHA-256 is still checked.
 //

@@ -1,0 +1,18 @@
+# Changelog
+
+## 1.0.0 (2026-12-22)
+
+First release of NativeScript DevTools: Chrome DevTools for NativeScript apps on iOS simulators and Android devices.
+
+### Features
+
+- **Launcher:** lists the debuggable apps on booted iOS simulators and adb-connected Android devices, and connects to one by URL.
+- **Browser mode:** `npx @nativescript/devtools` opens DevTools in an installed Chromium-based browser, with nothing else to install. `--electron` runs it as an Electron app instead.
+- **App restarts:** the DevTools window stays open when the app restarts, reconnects by itself and re-applies breakpoints.
+- **Elements:** live screencast of iOS simulators next to the panels, highlighting and inspecting views (needs `@nativescript/core` 9.2), and *Store as global variable* for views.
+- **Console:** the app's native log (logcat, or the simulator's unified log) next to its JavaScript output.
+- **Sources:** the native stack under paused JavaScript frames, and opt-in debugging of Java (Android) and Objective-C/Swift (iOS simulator) code.
+- **Performance:** JavaScript CPU recordings as a flame chart.
+- **Memory:** native objects in heap snapshots, and a Native Leaks panel, with runtimes that support them.
+- **Application:** view and edit `ApplicationSettings` as local storage.
+- **Angular:** the official Angular DevTools, with no changes to the app (needs `@nativescript/core` 9.2).

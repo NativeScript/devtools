@@ -31,7 +31,8 @@ Options:
   -h, --help          Show this help
 
 Environment: NS_DEVTOOLS_FRONTEND_PATH, NS_DEVTOOLS_SIM_CAPTURE,
-NS_DEVTOOLS_LOG_CDP=1, NS_DEVTOOLS_BROWSER (see README).`;
+NS_DEVTOOLS_LOG_CDP=1, NS_DEVTOOLS_BROWSER
+(see https://github.com/NativeScript/devtools/blob/main/docs/development.md).`;
 
 export async function main(argv: string[]): Promise<void> {
   const { values } = parseArgs({
@@ -71,7 +72,7 @@ export async function main(argv: string[]): Promise<void> {
   const open = (target: Target): OpenResult => {
     if (!frontendDist) {
       throw new Error(
-        `No DevTools frontend build found (see README, NS_DEVTOOLS_FRONTEND_PATH). ` +
+        `No DevTools frontend build found (see docs/development.md, NS_DEVTOOLS_FRONTEND_PATH). ` +
           `chrome://inspect can still debug the app: add 127.0.0.1:${proxy!.port} under Configure.`,
       );
     }
@@ -100,7 +101,7 @@ export async function main(argv: string[]): Promise<void> {
   if (!existsSync(path.join(launcherRoot, 'index.html'))) {
     console.warn('[launcher] not built; run `npm run build` (the proxy and /json/list still work)');
   }
-  if (!frontendDist) console.warn('[devtools] no DevTools frontend build found; see README "Frontend builds"');
+  if (!frontendDist) console.warn('[devtools] no DevTools frontend build found; see docs/development.md "Frontend builds"');
   console.log(browser ? `[browser] ${browser.executable}` : '[browser] no Chromium-based browser found; open the URLs above yourself');
 
   let stopping = false;

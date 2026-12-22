@@ -31,7 +31,7 @@ jobs:
 
       # prepack (scripts/build-package.mjs) fetches and verifies the frontend, builds the Electron
       # app, the launcher and the CLI, and fetches the sim-capture release pinned in
-      # sim-capture.json (a private repository's release, hence the token).
+      # sim-capture.json. The token avoids GitHub's low API rate limit for anonymous requests.
       - name: Build and pack
         env:
           GITHUB_TOKEN: ${{ github.token }}
