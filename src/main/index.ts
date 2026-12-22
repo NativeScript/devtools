@@ -60,7 +60,8 @@ async function main(): Promise<void> {
     const cleanup = Promise.allSettled([registry.dispose(), proxy?.close()]);
     void Promise.race([cleanup, delay(QUIT_CLEANUP_TIMEOUT_MS)]).then(() => {
       cleanedUp = true;
-      app.quit();
+      // After a quit started by SIGINT or SIGTERM, app.quit() never finishes closing the windows.
+      app.exit(0);
     });
   });
 
