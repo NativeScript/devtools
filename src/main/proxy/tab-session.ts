@@ -62,9 +62,12 @@ export class TabSession {
   /** A heap snapshot's chunks, held until it ends so the runtime's own roots can be dropped. */
   private snapshotChunks: string[] | null = null;
   private snapshotRequestId: number | null = null;
-  /** The session that asked for native logs, until it disables them or detaches. */
-  private nativeLogsSession: string | null = null;
+  /** The page session that enabled the Log domain, until it disables it or detaches. */
+  private logSession: string | null = null;
   private nativeLogs: NativeLogStream | null = null;
+  private nativeLogsStarting: string | null = null;
+  /** The frontend's "Show native logs" setting. It outlives page sessions, so it holds across app restarts. */
+  private nativeLogsWanted = true;
   private storage: AppStorage | null = null;
   private readonly extraTargetProvider: ExtraTargetProvider | undefined;
   private extraTargets = new Map<string, ExtraTarget>();
@@ -82,6 +85,7 @@ export class TabSession {
     frontend.on('close', () => {
       this.closed = true;
       this.stopHostScreencast();
+      this.logSession = null;
       this.stopNativeLogs();
       this.channel?.close();
       for (const extra of this.extraTargets.values()) extra.close();
@@ -290,29 +294,40 @@ export class TabSession {
   private handleLogCommand(message: CdpMessage): void {
     void this.requestApp(message.method!, message.params);
     this.reply(message, { result: {} });
-    if (message.method === 'Log.enable') void this.startNativeLogs(message.sessionId!);
-    else if (message.method === 'Log.disable') this.stopNativeLogs();
+    if (message.method === 'Log.enable') {
+      if (this.logSession !== message.sessionId) this.stopNativeLogs();
+      this.logSession = message.sessionId!;
+      this.startNativeLogs();
+    } else if (message.method === 'Log.disable') {
+      this.logSession = null;
+      this.stopNativeLogs();
+    }
   }
 
-  private async startNativeLogs(sessionId: string): Promise<void> {
-    if (this.nativeLogsSession === sessionId) return;
-    this.stopNativeLogs();
-    this.nativeLogsSession = sessionId;
-    const stream = await this.registry.logs(this.targetId).catch((error: Error) => {
-      console.log(`[proxy] ${this.targetId}: no native logs (${error.message})`);
-      return null;
-    });
-    if (!stream) return;
-    if (this.closed || this.nativeLogsSession !== sessionId || this.sessionId !== sessionId || this.nativeLogs) {
-      stream.stop();
-      return;
-    }
-    this.nativeLogs = stream;
-    stream.onEntry((entry) => this.send({ method: 'Log.entryAdded', params: { entry }, sessionId }));
+  /** Follows the native log for the session that enabled Log, while the frontend wants it. */
+  private startNativeLogs(): void {
+    const sessionId = this.logSession;
+    if (!sessionId || !this.nativeLogsWanted || this.nativeLogs || this.nativeLogsStarting === sessionId) return;
+    this.nativeLogsStarting = sessionId;
+    void this.registry
+      .logs(this.targetId)
+      .catch((error: Error) => {
+        console.log(`[proxy] ${this.targetId}: no native logs (${error.message})`);
+        return null;
+      })
+      .then((stream) => {
+        if (this.nativeLogsStarting === sessionId) this.nativeLogsStarting = null;
+        if (!stream) return;
+        if (this.closed || !this.nativeLogsWanted || this.logSession !== sessionId || this.sessionId !== sessionId || this.nativeLogs) {
+          stream.stop();
+          return;
+        }
+        this.nativeLogs = stream;
+        stream.onEntry((entry) => this.send({ method: 'Log.entryAdded', params: { entry }, sessionId }));
+      });
   }
 
   private stopNativeLogs(): void {
-    this.nativeLogsSession = null;
     this.nativeLogs?.stop();
     this.nativeLogs = null;
   }
@@ -324,6 +339,13 @@ export class TabSession {
         this.reply(message, { result: {} });
         if (!this.nativeDebugging) for (const extra of [...this.extraTargets.values()]) extra.close();
         else if (this.sessionId) void this.attachExtraTargets(this.sessionId);
+        return;
+      }
+      case 'NativeScript.setNativeLogs': {
+        this.nativeLogsWanted = (message.params as { enabled?: boolean } | undefined)?.enabled !== false;
+        this.reply(message, { result: {} });
+        if (this.nativeLogsWanted) this.startNativeLogs();
+        else this.stopNativeLogs();
         return;
       }
       case 'Target.setAutoAttach':
@@ -475,6 +497,7 @@ export class TabSession {
     }
     this.pending.clear();
     this.stopHostScreencast();
+    this.logSession = null;
     this.stopNativeLogs();
     this.storage?.dispose();
     this.storage = null;

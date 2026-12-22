@@ -68,7 +68,8 @@ instance.
 | `--no-open` | don't open the launcher window |
 | `--inspect <id>` | open DevTools for a target as soon as it is listed: an id from `/json/list`, or an app id when it runs on one device only |
 | `--browser <path>` | browser executable (or `NS_DEVTOOLS_BROWSER`) |
-| `--electron` | run the Electron app instead, on an Electron you installed (see [Installing](#installing)) |
+| `--no-native-logs` | no native log in the Console (sets `NS_DEVTOOLS_NATIVE_LOGS=0`, see [Native logs](#native-logs)) |
+| `--electron` | run the Electron app instead, on an Electron you installed (see [Installing](#installing)); only `--port` and `--no-native-logs` apply |
 
 The CLI uses your default browser when it is Chromium-based: Chrome, Chrome Canary, Chromium,
 Edge, Brave or Vivaldi. It reads the default from LaunchServices on macOS, from the `https`
@@ -340,7 +341,19 @@ follows:
 
 The stream follows the process: an app restart re-attaches the page, and the new session's
 `Log.enable` starts a stream for the new pid. Lines are capped at 4000 characters and 200 per
-second, with an info line saying how many were dropped. `NS_DEVTOOLS_NATIVE_LOGS=0` turns it off.
+second, with an info line saying how many were dropped.
+
+The Console's **Show native logs** setting (`ns-native-logs`, registered by the fork's `ns_app`
+entrypoint, on by default) is sent on connect and on every change as
+`NativeScript.setNativeLogs({enabled})` on the tab target. The proxy answers it itself and starts
+or stops the `logcat` or `log stream` process; it holds for the window's lifetime, across app
+restarts. Frontends that never send it get native logs. Shells that don't know it answer with an
+error, which the frontend ignores. Turning it back on starts a new stream, so on Android logcat
+replays the last 150 lines again.
+
+`NS_DEVTOOLS_NATIVE_LOGS=0`, or `--no-native-logs` on the CLI (passed on to `--electron`), turns
+native logs off for the whole process. The setting then has no effect: `setNativeLogs` still
+succeeds, but no stream starts, and the checkbox doesn't show that.
 
 ### Angular DevTools
 

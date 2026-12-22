@@ -46,6 +46,7 @@ too: see [native debugging](https://github.com/NativeScript/devtools/blob/main/d
 | `--port <n>` | Proxy and launcher port (default 9339, or a free one if busy) |
 | `--browser <path>` | Browser executable to use |
 | `--no-open` | Don't open the launcher window |
+| `--no-native-logs` | Leave the app's native log out of the Console (same as `NS_DEVTOOLS_NATIVE_LOGS=0`) |
 | `--electron` | Run as an Electron app instead of in your browser |
 
 Electron isn't installed for you. To use it:
@@ -53,6 +54,19 @@ Electron isn't installed for you. To use it:
 ```sh
 npx -p electron@45 -p @nativescript/devtools nativescript-devtools --electron
 ```
+
+## Native logs
+
+The Console shows the app's native log (logcat on Android, `os_log` on iOS) next to its
+JavaScript output. To turn it off:
+
+- in DevTools, untick **Show native logs** in the Console settings (the gear in the Console
+  toolbar). DevTools remembers it;
+- for a whole session, pass `--no-native-logs` or set `NS_DEVTOOLS_NATIVE_LOGS=0`. The Console
+  setting then has no effect.
+
+On iOS, `NS_DEVTOOLS_NATIVE_LOG_LEVEL` picks how much you get: `info` (the default), `debug` to
+add debug lines (shown as Verbose), or `default` for Default, Error and Fault lines only.
 
 ## More
 

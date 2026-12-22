@@ -26,12 +26,15 @@ Options:
   --inspect <target>  Open DevTools for a target once it is listed: a target id from
                       /json/list, or an app id such as org.nativescript.myapp
   --browser <path>    Chromium-based browser executable to use
+  --no-native-logs    Leave the app's native log (logcat, os_log) out of the Console,
+                      whatever the Console's "Show native logs" setting says
   --electron          Run the Electron app instead, with an Electron you installed
-                      (only --port applies)
+                      (only --port and --no-native-logs apply)
   -h, --help          Show this help
 
 Environment: NS_DEVTOOLS_FRONTEND_PATH, NS_DEVTOOLS_SIM_CAPTURE,
-NS_DEVTOOLS_LOG_CDP=1, NS_DEVTOOLS_BROWSER
+NS_DEVTOOLS_LOG_CDP=1, NS_DEVTOOLS_BROWSER, NS_DEVTOOLS_NATIVE_LOGS=0,
+NS_DEVTOOLS_NATIVE_LOG_LEVEL=debug|info|default
 (see https://github.com/NativeScript/devtools/blob/main/docs/development.md).`;
 
 export async function main(argv: string[]): Promise<void> {
@@ -43,6 +46,7 @@ export async function main(argv: string[]): Promise<void> {
       'no-open': { type: 'boolean' },
       inspect: { type: 'string' },
       browser: { type: 'string' },
+      'no-native-logs': { type: 'boolean' },
       electron: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -59,8 +63,15 @@ export async function main(argv: string[]): Promise<void> {
     for (const option of ['no-open', 'inspect', 'browser'] as const) {
       if (values[option] !== undefined) throw new Error(`--${option} isn't supported with --electron`);
     }
-    process.exit(await runElectron(values.port === undefined ? {} : { NS_DEVTOOLS_PORT: String(preferredPort) }));
+    process.exit(
+      await runElectron({
+        ...(values.port === undefined ? {} : { NS_DEVTOOLS_PORT: String(preferredPort) }),
+        ...(values['no-native-logs'] ? { NS_DEVTOOLS_NATIVE_LOGS: '0' } : {}),
+      }),
+    );
   }
+  // nativeLogsEnabled() reads it each time a native log stream would start.
+  if (values['no-native-logs']) process.env.NS_DEVTOOLS_NATIVE_LOGS = '0';
   const openLauncher = values.open && !values['no-open'];
 
   const browserPath = findChromium(values.browser ?? process.env.NS_DEVTOOLS_BROWSER);
