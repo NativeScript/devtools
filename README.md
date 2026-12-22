@@ -182,6 +182,11 @@ it:
 `--electron-from <dir>` also runs `--electron` from a directory whose `node_modules` has Electron,
 and checks that it uses the bundled frontend and quits on Ctrl+C.
 
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests, on macOS. It runs
+the typecheck and tests, packs, and smoke-tests the tarball on Node 24 and on Node 20.11, the
+oldest in `engines`. The tarball is kept as the run's `npm-package` artifact. Publishing to npm
+isn't set up yet.
+
 ## How it works
 
 ```
