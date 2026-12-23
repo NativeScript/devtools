@@ -481,11 +481,19 @@ export class TabSession {
       this.extraTargets.set(extra.sessionId, extra);
       extra.onClose(() => {
         if (!this.extraTargets.delete(extra.sessionId)) return;
-        this.send({ method: 'Target.detachedFromTarget', params: { sessionId: extra.sessionId, targetId: extra.targetInfo.targetId } });
+        this.send({
+          method: 'Target.detachedFromTarget',
+          params: { sessionId: extra.sessionId, targetId: extra.targetInfo.targetId },
+          sessionId: pageSessionId,
+        });
       });
+      // Announced on the page session, as Chrome does for a page's workers. A target directly
+      // under the tab is a page of its own to the frontend, which then scopes Elements, Network
+      // and the rest of the page panels to it, leaving them empty.
       this.send({
         method: 'Target.attachedToTarget',
         params: { sessionId: extra.sessionId, targetInfo: { ...extra.targetInfo, attached: true, canAccessOpener: false }, waitingForDebugger: false },
+        sessionId: pageSessionId,
       });
     }
   }

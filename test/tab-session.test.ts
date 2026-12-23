@@ -538,13 +538,14 @@ test('attaches native debugger targets only while the frontend asks for them', a
   const { next, send, close } = await setup({ extraTargets: provider });
   try {
     send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
-    await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page');
+    const page = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page');
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(provided, 0);
 
     send({ id: 2, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
     const native = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker');
     assert.equal(native.params.sessionId, 'native-1');
+    assert.equal(native.sessionId, page.params.sessionId);
 
     send({ id: 3, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
     await next((m) => m.id === 3);
@@ -554,7 +555,41 @@ test('attaches native debugger targets only while the frontend asks for them', a
     send({ id: 4, method: 'NativeScript.setNativeDebugging', params: { enabled: false } });
     const detached = await next((m) => m.method === 'Target.detachedFromTarget' && m.params.sessionId === 'native-1');
     assert.equal(detached.params.targetId, 'native-1');
+    assert.equal(detached.sessionId, page.params.sessionId);
     assert.deepEqual(closed, ['native-1']);
+  } finally {
+    close();
+  }
+});
+
+test('detaches native debugger targets on the page session when the app exits', async () => {
+  const provider: ExtraTargetProvider = async () => {
+    const listeners: ((reason: string) => void)[] = [];
+    return [
+      {
+        sessionId: 'native',
+        targetInfo: { targetId: 'native', type: 'worker', title: 'Native', url: '' },
+        handle: () => {},
+        onClose: (listener) => listeners.push(listener),
+        close: () => {
+          for (const listener of listeners) listener('closed');
+        },
+      },
+    ];
+  };
+  const { apps, next, send, close, setRunning } = await setup({ extraTargets: provider });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const page = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page');
+    send({ id: 2, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
+    await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker');
+
+    setRunning(false);
+    apps[0].exit();
+    const pageDetached = await next((m) => m.method === 'Target.detachedFromTarget' && m.params.sessionId === page.params.sessionId);
+    const nativeDetached = await next((m) => m.method === 'Target.detachedFromTarget' && m.params.sessionId === 'native');
+    assert.equal(nativeDetached.sessionId, page.params.sessionId);
+    assert.equal(pageDetached.sessionId, undefined);
   } finally {
     close();
   }
