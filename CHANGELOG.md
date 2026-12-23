@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2 (2026-12-23)
+
+### Fixes
+
+- **Native debugging:** with native debugging on, the Elements panel (and Network and the other page panels) no longer empties a few seconds after DevTools opens, when the native debugger attaches. The native target now sits under the app's target, so the panels stay on the app.
+
 ## 1.0.1 (2026-12-22)
 
 ### Features
