@@ -47,6 +47,18 @@ Every `.java` and `.kt` file under those roots is listed in Sources at attach, k
 
 The script restarts the app, so the classes aren't loaded when the breakpoints are set.
 
+## CPU profiles while LLDB is attached
+
+V8's CPU profiler takes each sample by sending `SIGPROF` to the JS thread, up to 10,000 times a second at the 100 µs interval DevTools asks for. While debugserver is attached, Darwin hands every signal to the debugger, which stops the whole process. LLDB already passes `SIGPROF` without notifying, but debugserver has no `QPassSignals`, so it still stops and resumes the app for every sample, at about 1.8 ms each. The app then seems frozen until the recording ends.
+
+So the LLDB target lets go of the app for the length of a recording. That covers a Performance recording (`Tracing.start`/`end`) and a JS Profiler recording (`Profiler.start`/`stop` on the page session).
+- The proxy holds the app's `Profiler.start` until LLDB has detached, which takes about 150 ms.
+- If LLDB has the app paused at a native stop, the detach waits until that stop is resumed. The profiler doesn't start before then; it couldn't sample a stopped app anyway.
+- The native target stays in DevTools, but it can't pause, step or evaluate until the recording ends. Its breakpoints can still be set and removed, and nothing stops on them.
+- Once the last recording ends, LLDB attaches again and sends every line and symbolic breakpoint back. That takes about 3 s, and the app is stopped meanwhile, as at any attach. The frontend re-enables the debugger and resets breakpoints on every target right after a Performance recording. Those commands wait until the attach is done.
+- If native debugging is turned off during a recording, LLDB doesn't attach again. If it's turned on during a recording, LLDB attaches when the recording ends.
+- The iOS runtime's `console` has no `profile()`. If a runtime adds it, the proxy detaches on `Profiler.consoleProfileStarted` and attaches again on `consoleProfileFinished`. The detach only starts once that event reaches the proxy, so the app crawls until then.
+
 ## Known gaps
 
 **Both platforms**

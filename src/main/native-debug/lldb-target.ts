@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { access, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { run } from '../exec.ts';
+import { delay, run } from '../exec.ts';
 import type { ExtraTarget, ExtraTargetProvider } from '../proxy/extra-target.ts';
 import { DapClient, type DapMessage } from './dap-client.ts';
 
@@ -16,6 +16,8 @@ interface CdpMessage {
 const EXECUTION_CONTEXT_ID = 1;
 const MAX_FRAMES = 40;
 const STARTUP_GRACE_MS = 3000;
+/** debugserver answers slowly while the profiler's signals keep stopping the app. */
+const DETACH_TIMEOUT_MS = 5000;
 const USER_STOP_REASONS = new Set(['breakpoint', 'function breakpoint', 'step', 'pause', 'entry']);
 /** Instructions shown before the instruction pointer in a disassembly script. */
 const DISASSEMBLY_CONTEXT = 24;
@@ -116,7 +118,8 @@ interface Script {
 
 class LldbTarget implements ExtraTarget {
   readonly sessionId = randomUUID();
-  private dap!: DapClient;
+  /** Null while detached for a CPU profile. */
+  private client: DapClient | null = null;
   private pid = 0;
   private readonly send: (message: CdpMessage) => void;
   private debuggerEnabled = false;
@@ -135,6 +138,10 @@ class LldbTarget implements ExtraTarget {
   private pauseRequested = false;
   private startupUntil = Number.POSITIVE_INFINITY;
   private closeListeners: ((reason: string) => void)[] = [];
+  private suspended = false;
+  /** Set while LLDB attaches again after a CPU profile; commands from the frontend wait for it. */
+  private reattaching: Promise<void> | null = null;
+  private resumedListeners: (() => void)[] = [];
 
   constructor(send: (message: CdpMessage) => void) {
     this.send = send;
@@ -152,30 +159,79 @@ class LldbTarget implements ExtraTarget {
     const pid = await simulatorAppPid(udid, bundleId);
     if (!pid) throw new Error(`${bundleId} is not running`);
     this.pid = pid;
+    await this.connect();
+    void this.listAppSources();
+  }
+
+  private get dap(): DapClient {
+    if (!this.client) throw new Error('The native debugger is detached while the CPU profiler records');
+    return this.client;
+  }
+
+  private async connect(): Promise<void> {
     const started = Date.now();
     const { stdout } = await run('xcrun', ['-f', 'lldb-dap']);
-    if (this.disposed) return;
-    this.dap = new DapClient(stdout.trim());
-    this.dap.onEvent((event) => void this.onDapEvent(event));
-    this.dap.onExit(() => this.detachFromFrontend('lldb-dap exited'));
-    await this.dap.call('initialize', {
+    if (this.disposed) throw new Error('closed while attaching');
+    const dap = new DapClient(stdout.trim());
+    this.client = dap;
+    // A client left behind by suspendForProfiling still sends its exit and its last events.
+    dap.onEvent((event) => {
+      if (this.client === dap) void this.onDapEvent(event);
+    });
+    dap.onExit(() => {
+      if (this.client === dap) this.detachFromFrontend('lldb-dap exited');
+    });
+    await dap.call('initialize', {
       adapterID: 'lldb',
       clientID: 'nativescript-devtools',
       linesStartAt1: true,
       columnsStartAt1: true,
       pathFormat: 'path',
     });
-    await this.dap.call('attach', { pid: this.pid, ...(await symbolArguments()) });
-    await this.dap.call('configurationDone');
+    await dap.call('attach', { pid: this.pid, ...(await symbolArguments()) });
+    await dap.call('configurationDone');
     // A stopped process also freezes the JS inspector, so any stop left over from the attach
     // is resumed; lldb-dap normally resumes after configurationDone and this is then a no-op.
     this.startupUntil = Date.now() + STARTUP_GRACE_MS;
-    await this.dap.request('continue', { threadId: 0 });
+    await dap.request('continue', { threadId: 0 });
     if (this.disposed) throw new Error('closed while attaching');
-    const { threads } = await this.dap.call('threads');
+    const { threads } = await dap.call('threads');
     this.mainThreadId = threads[0]?.id ?? null;
     console.log(`[lldb] attached to pid ${this.pid} in ${Date.now() - started} ms`);
-    void this.listAppSources();
+  }
+
+  async suspendForProfiling(): Promise<void> {
+    if (this.suspended || this.disposed) return;
+    this.suspended = true;
+    while (this.stoppedThreadId !== null && !this.disposed) await new Promise<void>((resolve) => this.resumedListeners.push(resolve));
+    const dap = this.client;
+    this.client = null;
+    if (!dap || this.disposed) return;
+    const started = Date.now();
+    await Promise.race([dap.request('disconnect', { terminateDebuggee: false }), delay(DETACH_TIMEOUT_MS)]);
+    dap.kill();
+    console.log(`[lldb] detached from pid ${this.pid} for a CPU profile in ${Date.now() - started} ms`);
+  }
+
+  async resumeAfterProfiling(): Promise<void> {
+    if (!this.suspended || this.disposed) return;
+    this.suspended = false;
+    this.reattaching = this.reattach();
+    await this.reattaching;
+    this.reattaching = null;
+  }
+
+  private async reattach(): Promise<void> {
+    try {
+      await this.connect();
+    } catch (error) {
+      this.detachFromFrontend(`could not attach again: ${(error as Error).message}`);
+      return;
+    }
+    const paths = new Set([...this.lineBreakpoints.values()].map((breakpoint) => breakpoint.path));
+    await Promise.all([...[...paths].map((path) => this.syncBreakpoints(path)), this.syncFunctionBreakpoints()]).catch((error: Error) =>
+      console.log(`[lldb] could not restore breakpoints: ${error.message}`),
+    );
   }
 
   /** Announces the app's own native sources, so they can get breakpoints before anything stops in them. */
@@ -203,9 +259,16 @@ class LldbTarget implements ExtraTarget {
     if (this.disposed) return;
     this.disposed = true;
     for (const listener of this.closeListeners) listener('closed');
-    if (!this.dap) return;
+    this.notifyResumed();
+    const dap = this.client;
+    this.client = null;
+    if (!dap) return;
     // Never leave the app stopped: detach resumes it.
-    void this.dap.request('disconnect', { terminateDebuggee: false }).finally(() => this.dap.kill());
+    void dap.request('disconnect', { terminateDebuggee: false }).finally(() => dap.kill());
+  }
+
+  private notifyResumed(): void {
+    for (const resolve of this.resumedListeners.splice(0)) resolve();
   }
 
   handle(message: CdpMessage): void {
@@ -219,6 +282,7 @@ class LldbTarget implements ExtraTarget {
   }
 
   private async dispatch(message: CdpMessage): Promise<unknown> {
+    if (this.reattaching) await this.reattaching;
     const params = message.params ?? {};
     switch (message.method) {
       case 'Runtime.enable':
@@ -294,6 +358,7 @@ class LldbTarget implements ExtraTarget {
         this.stoppedThreadId = null;
         this.lastPaused = null;
         this.emit('Debugger.resumed', {});
+        this.notifyResumed();
         return;
       case 'exited':
       case 'terminated':
@@ -472,6 +537,8 @@ class LldbTarget implements ExtraTarget {
   /** `added` gets its location in the reply to `setBreakpointByUrl`; the others through `breakpointResolved`. */
   private syncBreakpoints(path: string, added?: string): Promise<void> {
     return this.serializeSync(async () => {
+      // While detached, resumeAfterProfiling sends them.
+      if (!this.client) return;
       const entries = [...this.lineBreakpoints].filter(([, breakpoint]) => breakpoint.path === path);
       const body = await this.dap.call('setBreakpoints', {
         source: { path },
@@ -488,6 +555,7 @@ class LldbTarget implements ExtraTarget {
 
   private syncFunctionBreakpoints(): Promise<void> {
     return this.serializeSync(async () => {
+      if (!this.client) return;
       const entries = [...this.functionBreakpoints.values()];
       const body = await this.dap.call('setFunctionBreakpoints', {
         breakpoints: entries.map(({ name }) => ({ name })),
@@ -630,7 +698,9 @@ class LldbTarget implements ExtraTarget {
     this.disposed = true;
     console.log(`[lldb] detached from pid ${this.pid}: ${reason}`);
     for (const listener of this.closeListeners) listener(reason);
-    this.dap.kill();
+    this.notifyResumed();
+    this.client?.kill();
+    this.client = null;
   }
 
   private emit(method: string, params: unknown): void {

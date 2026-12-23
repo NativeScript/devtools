@@ -74,6 +74,14 @@ export class TabSession {
   private attachingExtraTargets = false;
   /** Native debuggers attach only while the frontend asks for them; attaching stops the app briefly and locks out Xcode and Android Studio. */
   private nativeDebugging = process.env.NS_DEVTOOLS_NATIVE_DEBUG === '1';
+  /** CPU profiles running in the app: the Performance panel's, the JS Profiler's, and `console.profile()` calls. */
+  private recordings = new Set<string>();
+  /** Native targets suspending for, and resuming after, CPU profiles: one at a time. */
+  private nativeTransition: Promise<void> = Promise.resolve();
+  /** Frontend `Profiler.start`/`stop`, kept in order while a start waits for native targets. */
+  private profilerCommands: Promise<void> = Promise.resolve();
+  /** Run when the app answers a frontend request with this id. */
+  private onAppReply = new Map<number, (message: CdpMessage) => void>();
 
   constructor(frontend: WebSocket, targetId: string, registry: TargetRegistry, log?: TrafficLogger, extraTargets?: ExtraTargetProvider) {
     this.frontend = frontend;
@@ -118,6 +126,10 @@ export class TabSession {
     if (this.handleScreencastCommand(message)) return;
     if (message.method && LOG_COMMANDS.has(message.method)) {
       this.handleLogCommand(message);
+      return;
+    }
+    if (message.method === 'Profiler.start' || message.method === 'Profiler.stop') {
+      this.forwardProfilerCommand(message);
       return;
     }
     if (message.method === 'DOM.resolveNode') {
@@ -373,7 +385,7 @@ export class TabSession {
           return;
         }
         this.reply(message, { result: {} });
-        this.profilingStarted = this.startCpuProfile();
+        this.profilingStarted = this.startRecording('tracing').then(() => this.startCpuProfile());
         return;
       case 'Tracing.end':
         this.reply(message, { result: {} });
@@ -434,7 +446,12 @@ export class TabSession {
           return;
         }
         this.pending.delete(message.id);
+        const onReply = this.onAppReply.get(message.id);
+        this.onAppReply.delete(message.id);
+        onReply?.(message);
       }
+      if (message.method === 'Profiler.consoleProfileStarted') void this.startRecording(`console:${(message.params as { id: string }).id}`);
+      if (message.method === 'Profiler.consoleProfileFinished') this.endRecording(`console:${(message.params as { id: string }).id}`);
       // Later messages wait for a pause being annotated, so a resume can't overtake it.
       this.inbound = this.inbound.then(async () => {
         if (message.method === 'Debugger.paused') await this.addNativeStack(message);
@@ -466,6 +483,8 @@ export class TabSession {
 
   private async attachExtraTargets(pageSessionId: string): Promise<void> {
     if (!this.extraTargetProvider || !this.nativeDebugging || this.extraTargets.size > 0 || this.attachingExtraTargets) return;
+    // Attached once the recordings end, by resumeNativeTargets.
+    if (this.recordings.size > 0) return;
     this.attachingExtraTargets = true;
     const targets = await this.extraTargetProvider(this.targetId, (message) => this.send(message))
       .catch((error: Error) => {
@@ -496,6 +515,7 @@ export class TabSession {
         sessionId: pageSessionId,
       });
     }
+    if (this.recordings.size > 0) this.transitionNativeTargets(() => this.suspendNativeTargets());
   }
 
   private detach(sessionId: string, pageTargetId: string, reason: string): void {
@@ -515,6 +535,8 @@ export class TabSession {
     this.sessionId = null;
     this.snapshotChunks = null;
     this.snapshotRequestId = null;
+    this.recordings.clear();
+    this.onAppReply.clear();
     for (const extra of [...this.extraTargets.values()]) extra.close();
     this.send({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: pageTargetId } });
     if (!this.closed) void this.attachLoop();
@@ -535,6 +557,7 @@ export class TabSession {
     await this.profilingStarted?.catch(() => undefined);
     this.profilingStarted = null;
     const response = this.channel ? await this.requestApp('Profiler.stop') : null;
+    this.endRecording('tracing');
     const profile = (response?.result as { profile?: { startTime: number; endTime: number } } | undefined)?.profile;
     const events = profile
       ? [
@@ -553,6 +576,55 @@ export class TabSession {
       : [];
     this.send({ method: 'Tracing.dataCollected', params: { value: events } });
     this.send({ method: 'Tracing.tracingComplete', params: { dataLossOccurred: !profile } });
+  }
+
+  /** A `Profiler.start` reaches the app only once native targets have let go of it. */
+  private forwardProfilerCommand(message: CdpMessage): void {
+    const sessionId = message.sessionId;
+    this.profilerCommands = this.profilerCommands.then(async () => {
+      if (message.method === 'Profiler.start' && this.sessionId === sessionId) await this.startRecording('profiler');
+      if (this.sessionId !== sessionId) {
+        this.forwardToApp(message);
+        return;
+      }
+      if (message.id !== undefined) {
+        const start = message.method === 'Profiler.start';
+        this.onAppReply.set(message.id, (reply) => {
+          if (!start || reply.error) this.endRecording('profiler');
+        });
+      }
+      this.forwardToApp(message);
+    });
+  }
+
+  /** Resolves once native targets have let go of the app. */
+  private startRecording(key: string): Promise<void> {
+    const first = this.recordings.size === 0;
+    this.recordings.add(key);
+    if (first) this.transitionNativeTargets(() => this.suspendNativeTargets());
+    return this.nativeTransition;
+  }
+
+  private endRecording(key: string): void {
+    if (!this.recordings.delete(key) || this.recordings.size > 0) return;
+    this.transitionNativeTargets(() => this.resumeNativeTargets());
+  }
+
+  private transitionNativeTargets(task: () => Promise<void>): void {
+    this.nativeTransition = this.nativeTransition.then(task).catch((error: Error) =>
+      console.log(`[proxy] ${this.targetId}: native debugger around a CPU profile: ${error.message}`),
+    );
+  }
+
+  private async suspendNativeTargets(): Promise<void> {
+    if (this.recordings.size === 0) return;
+    await Promise.all([...this.extraTargets.values()].map((extra) => extra.suspendForProfiling?.()));
+  }
+
+  private async resumeNativeTargets(): Promise<void> {
+    if (this.recordings.size > 0) return;
+    await Promise.all([...this.extraTargets.values()].map((extra) => extra.resumeAfterProfiling?.()));
+    if (this.sessionId) await this.attachExtraTargets(this.sessionId);
   }
 
   private requestApp(method: string, params?: unknown): Promise<CdpMessage> {

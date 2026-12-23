@@ -594,3 +594,141 @@ test('detaches native debugger targets on the page session when the app exits', 
     close();
   }
 });
+
+/** A native target whose suspendForProfiling finishes only when the test says so. */
+function profilingAwareProvider() {
+  const calls: string[] = [];
+  let release: () => void = () => {};
+  let provided = 0;
+  const provider: ExtraTargetProvider = async () => {
+    provided++;
+    const listeners: ((reason: string) => void)[] = [];
+    const target: ExtraTarget = {
+      sessionId: `native-${provided}`,
+      targetInfo: { targetId: `native-${provided}`, type: 'worker', title: 'Native', url: '' },
+      handle: () => {},
+      onClose: (listener) => listeners.push(listener),
+      close: () => {
+        calls.push(`close ${target.sessionId}`);
+        for (const listener of listeners) listener('closed');
+      },
+      suspendForProfiling: () => {
+        calls.push(`suspend ${target.sessionId}`);
+        return new Promise<void>((resolve) => (release = resolve));
+      },
+      resumeAfterProfiling: async () => {
+        calls.push(`resume ${target.sessionId}`);
+      },
+    };
+    return [target];
+  };
+  return { provider, calls, release: () => release(), provided: () => provided };
+}
+
+async function attachWithNative(provider: ExtraTargetProvider) {
+  const session = await setup({ extraTargets: provider });
+  session.send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+  const page = (await session.next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page')).params.sessionId;
+  session.send({ id: 2, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
+  await session.next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker');
+  return { ...session, page };
+}
+
+test('a Performance recording starts the profiler only once native targets let go of the app', async () => {
+  const native = profilingAwareProvider();
+  const { apps, next, send, close } = await attachWithNative(native.provider);
+  try {
+    send({ id: 3, method: 'Tracing.start', params: {} });
+    await next((m) => m.id === 3);
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1']);
+    assert.ok(!apps[0].sent.some((m) => m.method === 'Profiler.start'));
+
+    native.release();
+    await settle();
+    assert.ok(apps[0].sent.some((m) => m.method === 'Profiler.start'));
+
+    send({ id: 4, method: 'Tracing.end' });
+    await next((m) => m.method === 'Tracing.tracingComplete');
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1', 'resume native-1']);
+  } finally {
+    close();
+  }
+});
+
+test('a JS Profiler recording on the page session holds Profiler.start the same way', async () => {
+  const native = profilingAwareProvider();
+  const { apps, next, send, close, page } = await attachWithNative(native.provider);
+  try {
+    send({ id: 3, method: 'Profiler.start', sessionId: page });
+    send({ id: 4, method: 'Profiler.stop', sessionId: page });
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1']);
+    assert.deepEqual(apps[0].sent.map((m) => m.method), []);
+
+    native.release();
+    assert.equal((await next((m) => m.id === 3)).sessionId, page);
+    assert.ok((await next((m) => m.id === 4)).result.profile);
+    assert.deepEqual(apps[0].sent.map((m) => m.method), ['Profiler.start', 'Profiler.stop']);
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1', 'resume native-1']);
+  } finally {
+    close();
+  }
+});
+
+test('console.profile() in the app suspends native targets until its profile finishes', async () => {
+  const native = profilingAwareProvider();
+  const { apps, close } = await attachWithNative(native.provider);
+  try {
+    apps[0].reply({ method: 'Profiler.consoleProfileStarted', params: { id: '7', title: 'app' } });
+    await settle();
+    native.release();
+    apps[0].reply({ method: 'Profiler.consoleProfileFinished', params: { id: '7', title: 'app', profile: {} } });
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1', 'resume native-1']);
+  } finally {
+    close();
+  }
+});
+
+test('native debugging turned off during a recording does not come back when it ends', async () => {
+  const native = profilingAwareProvider();
+  const { next, send, close } = await attachWithNative(native.provider);
+  try {
+    send({ id: 3, method: 'Tracing.start', params: {} });
+    await settle();
+    native.release();
+    send({ id: 4, method: 'NativeScript.setNativeDebugging', params: { enabled: false } });
+    await next((m) => m.method === 'Target.detachedFromTarget' && m.params.sessionId === 'native-1');
+    send({ id: 5, method: 'Tracing.end' });
+    await next((m) => m.method === 'Tracing.tracingComplete');
+    await settle();
+    assert.deepEqual(native.calls, ['suspend native-1', 'close native-1']);
+    assert.equal(native.provided(), 1);
+  } finally {
+    close();
+  }
+});
+
+test('native debugging turned on during a recording attaches once the recording ends', async () => {
+  const native = profilingAwareProvider();
+  const { next, send, close } = await setup({ extraTargets: native.provider });
+  try {
+    send({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    const page = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'page');
+    send({ id: 2, method: 'Tracing.start', params: {} });
+    send({ id: 3, method: 'NativeScript.setNativeDebugging', params: { enabled: true } });
+    await next((m) => m.id === 3);
+    await settle();
+    assert.equal(native.provided(), 0);
+
+    send({ id: 4, method: 'Tracing.end' });
+    const attached = await next((m) => m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker');
+    assert.equal(attached.sessionId, page.params.sessionId);
+    assert.deepEqual(native.calls, []);
+  } finally {
+    close();
+  }
+});
