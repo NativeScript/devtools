@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 (2026-12-22)
+
+### Features
+
+- **Console:** native logs can be turned off with the *Show native logs* setting in the Console's settings, or for a whole run with `--no-native-logs` (or `NS_DEVTOOLS_NATIVE_LOGS=0`), which also works with `--electron`.
+
+### Fixes
+
+- **Console:** the iOS simulator's native log streams at info level by default, so debug lines no longer crowd out the rest under load. `NS_DEVTOOLS_NATIVE_LOG_LEVEL=debug|info|default` picks the level. The "native log lines dropped" notice is an info entry instead of a warning.
+
 ## 1.0.0 (2026-12-22)
 
 First release of NativeScript DevTools: Chrome DevTools for NativeScript apps on iOS simulators and Android devices.
