@@ -54,7 +54,8 @@
     "build:native": "swift build -c release --package-path native/sim-capture",
     "package": "node scripts/build-package.mjs",
     "prepack": "npm run package",
-    "smoke:package": "node scripts/smoke-package.mjs"
+    "smoke:package": "node scripts/smoke-package.mjs",
+    "release:prepare": "node scripts/prepare-release.mjs"
   },
   "dependencies": {
     "ws": "^8.23.0"
@@ -72,6 +73,7 @@
     "@types/ws": "^8.18.2",
     "electron": "^45.5.0",
     "electron-vite": "^6.0.0",
+    "git-cliff": "2.14.2",
     "playwright-core": "^1.65.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"

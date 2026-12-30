@@ -1,6 +1,7 @@
 # Developing NativeScript DevTools
 
 How the shell works, and how to run, test and release it. To use it, see the [README](../README.md).
+The release steps are in [RELEASING.md](../RELEASING.md).
 
 A standalone Chrome DevTools shell for NativeScript apps. It lists the debuggable apps running on
 booted iOS simulators and adb-connected Android devices, and opens a DevTools window connected to
