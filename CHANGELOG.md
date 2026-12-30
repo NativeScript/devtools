@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.3 (2026-12-30)
+
+### Fixes
+
+- **native-debug:** With native debugging on, the app no longer freezes while a CPU profile records: LLDB lets go of the app for the recording and attaches again after it, keeping its breakpoints.
+
+### Frontend
+
+- Shows the source-mapped position in a profile call's Source row, and keeps Sources' line timings when source maps load after a recording. (`release-8078.5`)
+- Adds Rotate left and Rotate right buttons to the device screencast, and stack traces show V8's function name instead of (anonymous) for frames the source map can't name. (`release-8078.6`)
+
 ## 1.0.2 (2026-12-23)
 
 ### Fixes
